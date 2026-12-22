@@ -42,13 +42,22 @@ func text(v any) string {
 		if r.Up() {
 			power = "up"
 		}
-		fmt.Fprintf(&sb, "arduino-test-buddy is %s  registry: %s  builder: %s\n", power, r.Registry, r.Builder)
+		builder := r.Builder
+		if r.BuilderBoard != "" {
+			builder = "the board " + r.BuilderBoard
+		}
+		fmt.Fprintf(&sb, "arduino-test-buddy is %s  registry: %s  builder: %s\n", power, r.Registry, builder)
 		fmt.Fprintf(&sb, "registry data: %s  (%d MB)\n", r.Path, r.SizeMB)
-		if r.Cache != "" {
+		if r.Cache != "" && r.BuilderBoard != "" {
+			fmt.Fprintf(&sb, "build cache of this machine, unused while the board builds: %s\n", r.Cache)
+		} else if r.Cache != "" {
 			fmt.Fprintf(&sb, "build cache: %s\n", r.Cache)
 		}
 		if r.Trimmed != "" && r.Trimmed != "0B" {
 			fmt.Fprintf(&sb, "trimmed build cache no push used for 3 days: %s\n", r.Trimmed)
+		}
+		if r.Kept != "" {
+			fmt.Fprintf(&sb, "stale tags kept: %s\n", r.Kept)
 		}
 		if len(r.Dropped) > 0 {
 			fmt.Fprintf(&sb, "dropped tags no push used for 3 days: %s\n", strings.Join(r.Dropped, ", "))
@@ -66,6 +75,9 @@ func text(v any) string {
 		}
 	case *host.PushResult:
 		fmt.Fprintf(&sb, "tag: %s  revision: %s\nsource: %s\n", r.Tag, r.Revision, r.Source)
+		if r.BuiltOn != "" {
+			fmt.Fprintf(&sb, "built on: %s  (waited %.0fs for the board)\n", r.BuiltOn, r.WaitedS)
+		}
 		writeSteps(&sb, r.Steps)
 		fmt.Fprintf(&sb, "images: %s\n", orNone(r.Images))
 		if r.Error != "" && len(r.Steps) > 0 {

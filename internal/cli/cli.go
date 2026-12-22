@@ -44,7 +44,7 @@ func New() *cobra.Command {
 	pf.StringVar(&opts.tag, "tag", os.Getenv("ARDUINO_BOARD_TAG"), "tag of the session's dev images; empty runs the released stack (env ARDUINO_BOARD_TAG)")
 	pf.StringVar(&opts.registry, "registry", "", "registry prefix of the dev images; empty pulls from the host registry through a tunnel, "+board.LoadedRegistry+" for images loaded by hand")
 	pf.StringVar(&opts.format, "format", "text", "output format: text or json")
-	pf.DurationVar(&opts.wait, "wait", board.DefaultWait, "how long run and cleanup queue for their turn on a busy board")
+	pf.DurationVar(&opts.wait, "wait", board.DefaultWait, "how long run, cleanup and a push that builds on a board queue for their turn on a busy board")
 
 	root.AddCommand(
 		upCmd(opts), downCmd(opts), statusCmd(opts), pushCmd(opts), pruneCmd(opts), preflightCmd(opts), examplesCmd(opts), runCmd(opts), logsCmd(opts),
@@ -77,6 +77,7 @@ func (o *options) hostCmd(use, short string, op func(context.Context, *host.Host
 			if err != nil {
 				return err
 			}
+			h.Turn = board.BuilderTurn(o.wait)
 			res, err := op(cmd.Context(), h)
 			if err != nil {
 				return err
@@ -116,7 +117,7 @@ func preflightCmd(o *options) *cobra.Command {
 }
 
 func upCmd(o *options) *cobra.Command {
-	return o.hostCmd("up", "Power up: create or start the registry and the builder on this machine",
+	return o.hostCmd("up", "Power up: create or start the registry on this machine, and the builder unless a board builds",
 		func(ctx context.Context, h *host.Host) (any, error) { return h.Up(ctx) })
 }
 
@@ -132,7 +133,7 @@ func statusCmd(o *options) *cobra.Command {
 
 func pushCmd(o *options) *cobra.Command {
 	req := host.PushRequest{}
-	cmd := o.hostCmd("push", "Build the wheel and the images of a checkout on this machine and push them to its registry",
+	cmd := o.hostCmd("push", "Build the wheel and the images of a checkout, on this machine or on the board flagged as builder, and push them to the registry of this machine",
 		func(ctx context.Context, h *host.Host) (any, error) {
 			req.Tag = o.tag
 			return h.Push(ctx, req)
@@ -151,8 +152,8 @@ func pruneCmd(o *options) *cobra.Command {
 			req.Tag = o.tag
 			return h.Prune(ctx, req)
 		})
-	cmd.Flags().BoolVar(&req.Cache, "cache", false, "empty the tool's build cache")
-	cmd.Flags().BoolVar(&req.All, "all", false, "remove the registry, its folder and the builder with its cache")
+	cmd.Flags().BoolVar(&req.Cache, "cache", false, "empty the build cache where the builds run, this machine or the builder board")
+	cmd.Flags().BoolVar(&req.All, "all", false, "remove the registry, its folder and the builder with its cache, and on the builder board the images of every tag and the build cache")
 	return cmd
 }
 

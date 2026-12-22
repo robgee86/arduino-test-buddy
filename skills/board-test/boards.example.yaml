@@ -4,6 +4,9 @@ boards:
   - board: ventuno-q
     ssh:
       alias: ventunoq          # alias defined in your ~/.ssh/config
+    # Build the images on this board instead of on your machine, on one board at most.
+    # For a machine that cannot build them, such as one behind a proxy that inspects TLS.
+    # builder: true
     # Peripherals the developer can plug on request (kinds as in the board's features)
     peripherals:
       - usb-camera  # with a built-in microphone

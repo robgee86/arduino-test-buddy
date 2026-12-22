@@ -1,12 +1,13 @@
 # Disk: what is stored where
 
-The tool keeps state in exactly four places, each with a fixed name, so nothing can leak unseen. None of them holds anything that can't be rebuilt from a checkout.
+The tool keeps state in exactly four places, each with a fixed name, so nothing can leak unseen: the registry data, the build cache, the images on a board and their record. The build cache is on the developer machine or, when a board builds the images, on that board, which then also holds the images it built. None of them holds anything that can't be rebuilt from a checkout.
 
 | What | Where | Size | How to see it | How to get it back |
 |---|---|---|---|---|
 | Registry data | `~/Library/Caches/arduino-test-buddy/registry` on macOS, `~/.cache/arduino-test-buddy/registry` on Linux, `%LocalAppData%\arduino-test-buddy\registry` on Windows | compressed images, about a third of their size | `arduino-test-buddy status`, or `du -sh` | tags no push used for 3 days are dropped after every full push and on every `up` and `down`; `prune --tag <tag>` for one branch at once, `prune --all` for everything |
 | Build cache | the `arduino-test-buddy` buildx builder, in the Docker volume `buildx_buildkit_arduino-test-buddy0_state` | uncompressed layers, up to about twice the images | `docker buildx du --builder arduino-test-buddy` | entries no push used for 3 days are dropped after every full push and on every `up` and `down`; `prune --cache` empties it, `prune --all` removes the builder |
-| Pulled images on a board | the board's Docker: the dev images, named `localhost:<port>/app-bricks/<image>:<tag>`, and the images the apps pulled by themselves | what the session's apps used | `preflight --tag <tag>`, `cleanup --dry-run` | `cleanup --tag <tag>` |
+| Build cache on the builder board, when one is flagged | the build cache of the board's Docker | uncompressed layers, up to about twice the images | `arduino-test-buddy --board <board> shell 'docker system df'` | entries no push used for 3 days are dropped after every full push; `prune --cache` empties it |
+| Pulled images on a board | the board's Docker: the dev images, named `localhost:<port>/app-bricks/<image>:<tag>`, and the images the apps pulled by themselves; on the builder board, every image of the tag it built, under the same names | what the session's apps used, or the whole tag on the builder board | `preflight --tag <tag>`, `cleanup --dry-run` | `cleanup --tag <tag>`; on the builder board also `prune --tag` and the 3 days rule |
 | Record of pulled images on a board | `/home/arduino/.cache/arduino-test-buddy/bt-<tag>.pulled`, one image per line | a few lines | `cleanup --dry-run` | `cleanup --tag <tag>` removes it after its images |
 
 ## The registry
@@ -21,9 +22,15 @@ Builds run on a dedicated builder, which buildx runs in its own container, `buil
 
 When a full push ends, and on every `up` and `down`, the tool drops every cache entry no push has used for 3 days. A full push rebuilds every container, so each push refreshes everything its branch still needs: branches tested in parallel keep their layers, and a branch nobody pushed for 3 days ages out. A push narrowed with `--targets` does not prune, and a push or an `up` that finds another push or a board run in progress leaves pruning to the next cleanup point. The tags follow the same rule at the same points. Since every use of the tool is a cleanup point, a cache left alone for years is reclaimed the first time the tool runs again; if it never runs again, the cache stays in its one volume until `prune --all`.
 
+### On a builder board
+
+With `builder: true` on a board, pushes build with that board's Docker and its build cache, which the tool shares with nothing else on a board that builds nothing by itself. The cache is what makes the next push fast, so it stays between pushes and is trimmed with the same rule: when a full push ends, every entry no push used for 3 days is dropped. `up` and `down` do not trim it, since they never contact the board. `prune --cache` empties it and `prune --all` does too.
+
+The images the board built stay in its Docker under the tag, so its runs transfer nothing. Each push drops the copies of the same images an earlier push or run of the tag left, so the board keeps one copy per tag. They leave the board with the tag: `prune --tag` and the 3 days rule remove them from the board's Docker before they delete the tag from the registry, and keep the tag while the board cannot be reached. `cleanup --tag <tag>` on that board removes them too, as it removes pulled images; `preflight --tag <tag>` lists them. The builder of the developer machine and its cache are not used while a board builds; `prune --all` removes them.
+
 ## On a board
 
-The board stores only the images its apps pulled: the dev images under the session tag, and the images an app pulls by itself, such as the database a brick runs. Each `run` compares the board's images before and after the start and records the new ones for the session; sessions take turns, so a new image is one this app asked for. `cleanup` removes the dev images and the recorded ones with the session's apps, containers, networks and assets folder, and never an image the board held before. Nothing of the registry or the builder ever lives on a board.
+The board stores only the images its apps pulled: the dev images under the session tag, and the images an app pulls by itself, such as the database a brick runs. Each `run` compares the board's images before and after the start and records the new ones for the session; sessions take turns, so a new image is one this app asked for. `cleanup` removes the dev images and the recorded ones with the session's apps, containers, networks and assets folder, and never an image the board held before. Nothing of the registry ever lives on a board, and nothing of the builder unless the board is flagged as one.
 
 ## Concurrency
 

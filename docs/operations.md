@@ -1,6 +1,6 @@
 # Operations and their guarantees
 
-The operations split by where they run. `up`, `down`, `status`, `push` and `prune` act on the developer machine and need no board. The others target one board (`--board`) and one session, named by the dev image tag (`--tag`). Without a tag the board runs its released stack. Each operation returns one result, printed as text or as JSON with `--format json`, and the MCP tools return the same result as structured content.
+The operations split by where they run. `up`, `down`, `status`, `push` and `prune` act on the developer machine and need no board, unless a [board builds the images](#building-on-a-board): a `push` and a `prune` then reach it, and so does whatever drops a stale tag. The others target one board (`--board`) and one session, named by the dev image tag (`--tag`). Without a tag the board runs its released stack. Each operation returns one result, printed as text or as JSON with `--format json`, and the MCP tools return the same result as structured content.
 
 ## Rules every board operation follows
 
@@ -12,11 +12,34 @@ The operations split by where they run. `up`, `down`, `status`, `push` and `prun
 
 ## push
 
-Builds on the developer machine from an `app-bricks-py` checkout, picked in this order: the one given with `--source`; the current folder, when it is a checkout; the one set as `source` in `~/.config/arduino-test-buddy/config.yaml`. The current folder comes before the config file so a session inside a worktree builds that worktree, and the config file serves the sessions started anywhere else. The result names the checkout that was built. The build goes through the repository's own `task build:bricks` and `task build:containers PUSH=1`, on the tool's dedicated builder, which pushes straight into the registry. Nothing lands in Docker's own image store. Whether the checkout is a worktree is the caller's choice; the tool never creates one.
+Builds on the developer machine from an `app-bricks-py` checkout, picked in this order: the one given with `--source`; the current folder, when it is a checkout; the one set as `source` in `~/.config/arduino-test-buddy/config.yaml`. The current folder comes before the config file so a session inside a worktree builds that worktree, and the config file serves the sessions started anywhere else. The result names the checkout that was built. The build goes through the repository's own `task build:bricks` and `task build:containers PUSH=1`, on the tool's dedicated builder, which pushes straight into the registry. Nothing lands in Docker's own image store on the developer machine. Whether the checkout is a worktree is the caller's choice; the tool never creates one.
 
 By default every container is built and pushed, so nothing a brick's compose files name can be missing on any board, and at the end the build cache and the tags no push used for 3 days are dropped. `--targets` narrows the build and skips the pruning. Unchanged layers come from the cache, so a Python-only change rebuilds the wheel layer and little else.
 
 The result lists every image the registry holds under the tag after the push, so a narrowed push also shows what an earlier full push of the tag left. Every image carries the commit it was built from in its `org.opencontainers.image.revision` label, with a `-dirty` suffix for an unclean tree. The tag defaults to the branch name made safe for an image tag; a detached HEAD uses `bt-<worktree folder>`, so parallel worktrees at the same commit never share a tag.
+
+### Building on a board
+
+Flag one board with `builder: true` in `~/.config/arduino-test-buddy/boards.yaml` and every push builds the images on that board instead of on the developer machine; without the flag nothing changes. It is for a machine that cannot build them, such as one behind a proxy that inspects TLS: the downloads inside the build steps do not trust the proxy's certificates, and a board is not behind it.
+
+```yaml
+boards:
+  - board: ventuno-q
+    ssh:
+      alias: ventunoq
+    builder: true
+```
+
+The wheel is still built on the developer machine. The push then takes the session's turn on the builder board, as a `run` does, and runs the repository's `task build:containers` against the board's Docker over SSH, so the build reads the checkout from the developer machine and downloads everything on the board. The images land in the board's Docker, and each one is pushed from there into the registry on the developer machine, through the tunnel of the turn. The result names the board as `built_on` and says how long the push waited for it.
+
+- **Every other board pulls as before.** The registry holds the same images whoever built them, so one push still serves several boards.
+- **A run on the builder board transfers nothing.** It asks the registry for the tag, gets the digest its Docker already holds, and finds every layer there.
+- **The builder board can push, never delete.** For the length of the push, its end of the tunnel accepts uploads; deletes are refused. A board that only runs apps reaches the registry for pulls only.
+- **One copy of the tag stays on the builder board.** Each push names its images after a fresh tunnel port, then drops the copies of the same images that an earlier push or run of the tag left under other ports. A copy a container still uses is refused by Docker and stays until `cleanup`.
+- **A tag leaves the builder board when it leaves the registry.** `prune --tag` and the 3 days rule remove the tag's images from the board's Docker first, then from the registry, so both ways of building give the disk back by the same rules. An image a container still uses stays until `cleanup`.
+- **A tag stays while the board is away.** With the board off or unreachable for 30 seconds, the registry keeps the tag as the record of what the board holds: `prune --tag` and `prune --all` fail before removing anything, and `up`, `down` and a full push say why they kept the stale tags and try again the next time.
+- **Tested on a VENTUNO Q**, whose Docker uses the containerd image store. A board with the classic image store is untested as a builder, and the SBOM the build attaches to each image needs the containerd one.
+- **`up`, `down` and `status` work while the board is off.** `status` never contacts it, `up` and `down` only when a tag is stale. `up` starts only the registry, and `status` names the board that builds. The builder of the developer machine is left as it is: `down` stops it if it runs, and `prune --all` removes it.
 
 ## up, down, status
 
@@ -32,7 +55,7 @@ A tag lives 3 days from its last push. Only a push dates it: a board run does no
 
 ## prune
 
-Gives back disk on the developer machine, after running pushes and board runs end. `--tag` deletes the tag's images and frees the layers no other tag uses, ahead of the 3 days after which the tool drops it by itself; `--cache` empties the build cache; `--all` removes the registry container, its folder and the builder with its cache. It touches nothing outside the tool's registry, folder and builder.
+Gives back disk on the developer machine, after running pushes and board runs end. `--tag` deletes the tag's images, from the Docker of the builder board too, and frees the layers no other tag uses, ahead of the 3 days after which the tool drops it by itself; `--cache` empties the build cache where the builds run, the developer machine or the builder board; `--all` removes the registry container, its folder and the builder with its cache, and on the builder board the images of every tag and the build cache. It touches nothing outside the tool's registry, folder and builder, and on that board its build cache and the images of the pruned tags.
 
 ## preflight
 
@@ -44,7 +67,7 @@ Lists the shipped examples of a brick, named by the brick id (`video_object_dete
 
 ## run
 
-Takes `examples:<path>` for a shipped example, `user:<name>` or a bare name for an app on the board, stored as `bt-<tag>-<name>` so sessions with different tags never collide, or `host:<folder>` for an app folder on this machine, copied to the board first under its folder name. It holds the host registry so a `down` waits for the run, waits for the session's turn, opens a tunnel from the board's loopback to a read-only view of the host registry on a fresh port, so the board can pull but nothing on it can push or delete, starts the app or example, polls the log and the container state, and stops the app unless asked to keep it running. The board pulls only the images the app's compose files name. The result is the evidence of the run:
+Takes `examples:<path>` for a shipped example, `user:<name>` or a bare name for an app on the board, stored as `bt-<tag>-<name>` so sessions with different tags never collide, or `host:<folder>` for an app folder on this machine, copied to the board first under its folder name. It holds the host registry so a `down` waits for the run, waits for the session's turn, opens a tunnel from the board's loopback to a view of the host registry that serves pulls only, on a fresh port, so the board can pull but nothing on it can push or delete, starts the app or example, polls the log and the container state, and stops the app unless asked to keep it running. The board pulls only the images the app's compose files name. The result is the evidence of the run:
 
 - The log of this run only, cut at the last `App is starting` line, so an old traceback never shadows a healthy restart.
 - The images the start added to the board besides the session's dev images, such as the database a brick runs. They are recorded on the board for the session, so `cleanup` removes them and leaves the ones the board held before.

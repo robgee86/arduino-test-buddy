@@ -64,11 +64,14 @@ type fakeRegistry struct {
 	mu      sync.Mutex
 	tags    map[string][]string
 	deleted []string
+	// asked lists each request as "METHOD host", the host being the one the client named.
+	asked []string
 }
 
 func (r *fakeRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.asked = append(r.asked, req.Method+" "+req.Host)
 	path := strings.TrimPrefix(req.URL.Path, "/v2/")
 	switch {
 	case req.URL.Path == "/v2/":
@@ -549,7 +552,7 @@ func TestPruneWaitsForRunningPushesAndAPushSkipsPruningDuringOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	pushedAgo(t, h, "app-bricks/tps", "forgotten", 30*24*time.Hour)
-	steps, dropped := h.pruneUnused(context.Background())
+	steps, dropped, _ := h.pruneUnused(context.Background(), "", true)
 	if len(steps) != 1 || !strings.Contains(steps[0].Name, "skipped") || len(dropped) != 0 || len(reg.deleted) != 0 || cmd.ran("buildx prune") {
 		t.Errorf("pruning during another push must be skipped, cache and tags alike: %+v %v %v", steps, dropped, reg.deleted)
 	}

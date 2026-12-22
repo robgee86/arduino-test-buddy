@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Arduino s.r.l. and/or its affiliated companies
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package host is the developer machine side: the image registry the boards pull from, the builder and their cache folder.
+// Package host is the developer machine side: the image registry the boards pull from, the builder, which runs here or on a board, and their cache folder.
 package host
 
 import (
@@ -73,8 +73,12 @@ type Host struct {
 	Dir string
 	// ConfigFile is the developer's config file, read at every push so an edit applies at once.
 	ConfigFile string
-	url        string
-	cmd        Commander
+	// BoardsFile is the developer's boards file, read at every call so flagging a board as builder applies at once.
+	BoardsFile string
+	// Turn takes the builder board for a build: the session's turn on it, with a loopback port of the board tunnelled to hostPort on this machine.
+	Turn func(ctx context.Context, target, hostPort string) (port int, waitedS float64, release func(), err error)
+	url  string
+	cmd  Commander
 }
 
 // New uses the user cache folder of the platform, ~/Library/Caches on macOS and ~/.cache on Linux.
@@ -83,7 +87,7 @@ func New() (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Host{Dir: filepath.Join(cache, "arduino-test-buddy"), ConfigFile: configFile(), url: "http://127.0.0.1:" + RegistryPort, cmd: Exec{}}, nil
+	return &Host{Dir: filepath.Join(cache, "arduino-test-buddy"), ConfigFile: configFile(), BoardsFile: boardsFile(), url: "http://127.0.0.1:" + RegistryPort, cmd: Exec{}}, nil
 }
 
 // RegistryDir holds the registry's data, bind-mounted into its container.

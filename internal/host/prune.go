@@ -5,15 +5,19 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
+	"time"
 )
 
 // PruneRequest names what to give back: one tag's images, the whole build cache, or everything the tool created.
 type PruneRequest struct {
-	Tag   string `json:"tag,omitempty" jsonschema:"delete this tag from the registry and free the layers no other tag uses"`
-	Cache bool   `json:"cache,omitempty" jsonschema:"empty the tool's build cache; the next push builds from scratch"`
-	All   bool   `json:"all,omitempty" jsonschema:"remove the registry container, its folder and the builder with its cache"`
+	Tag   string `json:"tag,omitempty" jsonschema:"delete this tag from the registry and from the Docker of the builder board, and free the layers no other tag uses"`
+	Cache bool   `json:"cache,omitempty" jsonschema:"empty the build cache of the builder, on this machine or on the builder board; the next push builds from scratch"`
+	All   bool   `json:"all,omitempty" jsonschema:"remove the registry container, its folder and the builder with its cache, and on the builder board the images of every tag and the build cache"`
 }
 
 // PruneResult lists each step and how much the registry folder shrank.
@@ -24,10 +28,14 @@ type PruneResult struct {
 	SizeMB  int64  `json:"size_mb"`
 }
 
-// Prune waits for running pushes and runs to end, then removes what was asked; it touches only the tool's registry, folder and builder. A tag or the cache needs the tool up, all does not.
+// Prune waits for running pushes and runs to end, then removes what was asked; it touches only the tool's registry, folder and builder, and on the builder board its build cache and the images of the pruned tags. A tag or the cache needs the tool up, all does not.
 func (h *Host) Prune(ctx context.Context, req PruneRequest) (*PruneResult, error) {
 	if req.Tag == "" && !req.Cache && !req.All {
 		return nil, fmt.Errorf("nothing to prune: give a tag, the cache or all")
+	}
+	board, err := h.builder()
+	if err != nil {
+		return nil, err
 	}
 	exclusive, err := h.lock(true, true)
 	if err != nil {
@@ -38,14 +46,18 @@ func (h *Host) Prune(ctx context.Context, req PruneRequest) (*PruneResult, error
 	before := dirSizeMB(h.RegistryDir())
 	if !req.All {
 		// Pruning a tag needs the registry, pruning the cache the builder; buildx would boot a stopped builder by itself.
-		if err := h.requireUp(ctx); err != nil {
+		if err := h.requireUp(ctx, board); err != nil {
 			exclusive.release()
 			return nil, err
 		}
 	}
 	if req.All {
-		res.Steps = append(res.Steps, h.removeAll(ctx)...)
+		steps, err := h.removeAll(ctx, board)
 		exclusive.release()
+		if err != nil {
+			return nil, err
+		}
+		res.Steps = append(res.Steps, steps...)
 		// The lock file lives in the folder, so the folder goes last, once the lock is released.
 		folder := Step{Name: "remove " + h.Dir}
 		if err := os.RemoveAll(h.Dir); err != nil {
@@ -57,15 +69,14 @@ func (h *Host) Prune(ctx context.Context, req PruneRequest) (*PruneResult, error
 	}
 	defer exclusive.release()
 	if req.Tag != "" {
-		steps, err := h.pruneTag(ctx, req.Tag)
+		steps, err := h.pruneTag(ctx, board, req.Tag)
 		if err != nil {
 			return nil, err
 		}
 		res.Steps = append(res.Steps, steps...)
 	}
 	if req.Cache {
-		step, _ := h.step(ctx, "empty build cache", "", nil, "docker", "buildx", "prune", "--builder", BuilderName, "--force", "--all")
-		res.Steps = append(res.Steps, step)
+		res.Steps = append(res.Steps, h.emptyCache(ctx, board))
 	}
 	res.SizeMB = dirSizeMB(h.RegistryDir())
 	res.FreedMB = before - res.SizeMB
@@ -73,12 +84,56 @@ func (h *Host) Prune(ctx context.Context, req PruneRequest) (*PruneResult, error
 }
 
 // pruneTag deletes the tag from every repository and frees its layers.
-func (h *Host) pruneTag(ctx context.Context, tag string) ([]Step, error) {
+func (h *Host) pruneTag(ctx context.Context, board, tag string) ([]Step, error) {
 	refs, err := h.Images(ctx, tag)
 	if err != nil {
 		return nil, err
 	}
-	return h.deleteTags(ctx, refs)
+	return h.dropTags(ctx, board, refs)
+}
+
+// errBoardAway is why a tag stays: the builder board holding its images did not answer.
+var errBoardAway = errors.New("the builder board cannot be reached")
+
+// boardReach bounds the wait for a builder board that may be off.
+const boardReach = 30 * time.Second
+
+// dropTags deletes each repository:tag, from the builder board first when one builds, then from the registry, so a tag gives its disk back by the same rules wherever it was built. With the board away it deletes nothing: the registry keeps the tags as the record of what the board still holds, for the next attempt.
+func (h *Host) dropTags(ctx context.Context, board string, refs []string) ([]Step, error) {
+	var steps []Step
+	if board != "" {
+		var err error
+		if steps, err = h.dropOnBoard(ctx, board, refs); err != nil {
+			return nil, err
+		}
+	}
+	deleted, err := h.deleteTags(ctx, refs)
+	return append(steps, deleted...), err
+}
+
+// dropOnBoard removes each repository:tag from the Docker of the builder board, under every tunnel port a push or a run named it after. Docker refuses an image a container still uses: that one stays until cleanup removes it with its app.
+func (h *Host) dropOnBoard(ctx context.Context, board string, refs []string) ([]Step, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	engine := boardEngine(board)
+	reach, cancel := context.WithTimeout(ctx, boardReach)
+	defer cancel()
+	list, out := h.step(reach, "list the images on "+board, "", engine, "docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}")
+	if !list.OK() {
+		return nil, fmt.Errorf("%w: %s keeps its images and the registry their tags: %s", errBoardAway, board, strings.TrimSpace(list.Output))
+	}
+	var images []string
+	for _, image := range strings.Fields(out) {
+		if m := tunnelRefRE.FindStringSubmatch(image); m != nil && slices.Contains(refs, m[2]+":"+m[3]) {
+			images = append(images, image)
+		}
+	}
+	if len(images) == 0 {
+		return nil, nil
+	}
+	step, _ := h.step(ctx, "remove the images of the dropped tags on "+board, "", engine, "docker", append([]string{"image", "rm"}, images...)...)
+	return []Step{step}, nil
 }
 
 // deleteTags deletes each repository:tag, then collects the layers nothing references any more.
@@ -99,13 +154,35 @@ func (h *Host) deleteTags(ctx context.Context, refs []string) ([]Step, error) {
 	return steps, h.waitReady(ctx)
 }
 
-// removeAll removes the registry container and the builder; Prune removes the folder after releasing its lock.
-func (h *Host) removeAll(ctx context.Context) []Step {
+// emptyCache drops the whole build cache, on the builder board when one is given, else on this machine.
+func (h *Host) emptyCache(ctx context.Context, board string) Step {
+	if board != "" {
+		step, _ := h.step(ctx, "empty build cache on "+board, "", boardEngine(board), "docker", "builder", "prune", "--force", "--all")
+		return step
+	}
+	step, _ := h.step(ctx, "empty build cache", "", nil, "docker", "buildx", "prune", "--builder", BuilderName, "--force", "--all")
+	return step
+}
+
+// removeAll removes from the builder board the images of every tag and its cache, then the registry container and the builder; Prune removes the folder after releasing its lock. With the board away it removes nothing: the folder is the only record of the tags the board holds.
+func (h *Host) removeAll(ctx context.Context, board string) ([]Step, error) {
+	var steps []Step
+	if board != "" {
+		var refs []string
+		for _, t := range h.tags() {
+			refs = append(refs, t.refs()...)
+		}
+		var err error
+		if steps, err = h.dropOnBoard(ctx, board, refs); err != nil {
+			return nil, err
+		}
+		steps = append(steps, h.emptyCache(ctx, board))
+	}
 	container, _ := h.step(ctx, "remove registry container", "", nil, "docker", "rm", "-f", RegistryName)
-	steps := []Step{container}
+	steps = append(steps, container)
 	if _, code := h.cmd.Run(ctx, "", nil, "docker", "buildx", "inspect", BuilderName); code == 0 {
 		builder, _ := h.step(ctx, "remove builder and its cache", "", nil, "docker", "buildx", "rm", BuilderName)
 		steps = append(steps, builder)
 	}
-	return steps
+	return steps, nil
 }
