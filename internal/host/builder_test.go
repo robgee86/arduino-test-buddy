@@ -41,35 +41,148 @@ func builderBoard(t *testing.T, h *Host) (taken, held *int) {
 	return taken, held
 }
 
-func TestTheBuilderIsTheOneBoardFlaggedInTheBoardsFile(t *testing.T) {
+func TestTheBuildersAreTheBoardsFlaggedInTheBoardsFileInItsOrder(t *testing.T) {
 	h, _, _ := newHost(t, map[string][]string{})
-	if got, err := h.builder(); err != nil || got != "" {
-		t.Errorf("without a boards file this machine builds: %q %v", got, err)
+	if st, err := h.Status(context.Background()); err != nil || len(st.BuilderBoards) != 0 {
+		t.Errorf("without a boards file no board builds: %+v %v", st, err)
 	}
-	for content, want := range map[string]string{
-		"":          "",
-		"boards:\n": "",
-		"boards:\n  - board: uno-q\n    ssh:\n      alias: unoq\n":                                                                               "",
-		"boards:\n  - board: uno-q\n    ssh:\n      alias: unoq\n    builder: false\n":                                                           "",
-		"boards:\n  - board: uno-q\n    ssh:\n      alias: unoq\n  - board: ventuno-q\n    ssh:\n      alias: ventunoq\n    builder: true\n":     "ventunoq",
-		"boards:\n  - board: ventuno-q\n    ssh:\n      host: 192.168.1.42\n      user: arduino\n    builder: true\n":                            "arduino@192.168.1.42",
-		"boards:\n  - board: ventuno-q\n    ssh:\n      host: 192.168.1.42\n    builder: true\n":                                                 "192.168.1.42",
-		"boards:\n  - board: ventuno-q\n    ssh:\n      alias: ventunoq\n    ram: 2G\n    peripherals:\n      - usb-camera\n    builder: true\n": "ventunoq",
+	for content, want := range map[string][]string{
+		"":          nil,
+		"boards:\n": nil,
+		"boards:\n  - board: uno-q\n    ssh:\n      alias: unoq\n":                                                                                         nil,
+		"boards:\n  - board: uno-q\n    ssh:\n      alias: unoq\n    builder: false\n":                                                                     nil,
+		"boards:\n  - board: uno-q\n    ssh:\n      alias: unoq\n  - board: ventuno-q\n    ssh:\n      alias: ventunoq\n    builder: true\n":               {"ventunoq"},
+		"boards:\n  - board: ventuno-q\n    ssh:\n      host: 192.168.1.42\n      user: arduino\n    builder: true\n":                                      {"arduino@192.168.1.42"},
+		"boards:\n  - board: ventuno-q\n    ssh:\n      host: 192.168.1.42\n    builder: true\n":                                                           {"192.168.1.42"},
+		"boards:\n  - board: ventuno-q\n    ssh:\n      alias: ventunoq\n    ram: 2G\n    peripherals:\n      - usb-camera\n    builder: true\n":           {"ventunoq"},
+		"boards:\n  - ssh:\n      alias: b\n    builder: true\n  - ssh:\n      alias: a\n    builder: true\n  - ssh:\n      alias: b\n    builder: true\n": {"b", "a"},
 	} {
 		boards(t, h, content)
-		if got, err := h.builder(); err != nil || got != want {
-			t.Errorf("builder of %q = %q %v, want %q", content, got, err, want)
+		if st, err := h.Status(context.Background()); err != nil || !slices.Equal(st.BuilderBoards, want) {
+			t.Errorf("builder boards of %q = %+v %v, want %v", content, st, err, want)
 		}
 	}
 	for content, problem := range map[string]string{
-		"boards:\n  - ssh:\n      alias: a\n    builder: true\n  - ssh:\n      alias: b\n    builder: true\n": "more than one",
-		"boards:\n  - board: uno-q\n    builder: true\n":                                                      "ssh alias or host",
-		"boards:\n  - ssh:\n      alias: -oProxyCommand=x\n    builder: true\n":                               "ssh alias or host",
+		"boards:\n  - board: uno-q\n    builder: true\n":                        "ssh alias or host",
+		"boards:\n  - ssh:\n      alias: -oProxyCommand=x\n    builder: true\n": "ssh alias or host",
 		"boards: [\n": "boards.yaml: yaml:",
 	} {
 		boards(t, h, content)
-		if _, err := h.builder(); err == nil || !strings.Contains(err.Error(), problem) {
+		if _, err := h.Status(context.Background()); err == nil || !strings.Contains(err.Error(), problem) {
 			t.Errorf("%q must be refused naming %q: %v", content, problem, err)
+		}
+	}
+}
+
+// unoqEnv is how every docker call on the engine of the board unoq starts.
+const unoqEnv = "DOCKER_HOST=ssh://unoq DOCKER_CONTEXT= BUILDX_BUILDER="
+
+// turnOn grants every turn on any board at once, with the board's end of the tunnel on port 23456, and records the boards asked.
+func turnOn(h *Host) (asked *[]string, held *int) {
+	asked, held = new([]string), new(int)
+	h.Turn = func(_ context.Context, target, _ string) (int, float64, func(), error) {
+		*asked = append(*asked, target)
+		*held++
+		return 23456, 0, func() { *held-- }, nil
+	}
+	return asked, held
+}
+
+func TestPushBuildsWhereItIsToldElseOnTheFirstFlaggedBoardElseOnThisMachine(t *testing.T) {
+	two := "boards:\n  - ssh:\n      alias: ventunoq\n    builder: true\n  - ssh:\n      alias: unoq\n    builder: true\n"
+	for _, c := range []struct{ file, builder, want string }{
+		{"", "", ""},
+		{"", Local, ""},
+		{two, "", "ventunoq"},
+		{two, "unoq", "unoq"},
+		{two, Local, ""},
+		{"boards:\n  - ssh:\n      alias: ventunoq\n", "ventunoq", "ventunoq"},
+	} {
+		h, cmd, _ := newHost(t, map[string][]string{"app-bricks/tps": {"main"}})
+		boards(t, h, c.file)
+		asked, _ := turnOn(h)
+		cmd.answers["docker image ls"] = result{out: "localhost:23456/app-bricks/tps:main\n"}
+		res, err := h.Push(context.Background(), PushRequest{Source: checkout(t, "main"), Targets: []string{"tps"}, SkipWheel: true, Builder: c.builder})
+		if err != nil || res.Error != "" || res.BuiltOn != c.want {
+			t.Errorf("builder %q with boards %q: built on %q, want %q: %+v %v", c.builder, c.file, res.BuiltOn, c.want, res, err)
+			continue
+		}
+		all := strings.Join(cmd.commands, "\n")
+		if here := c.want == ""; here != cmd.ran("BUILDX_BUILDER="+BuilderName+" REGISTRY="+RegistryPrefix) || here != (len(*asked) == 0) {
+			t.Errorf("builder %q with boards %q: this machine builds exactly when no board does, and takes no turn:\n%s", c.builder, c.file, all)
+		}
+		if c.want != "" && (!slices.Equal(*asked, []string{c.want}) || !cmd.ran("DOCKER_HOST=ssh://"+c.want+" DOCKER_CONTEXT= BUILDX_BUILDER= REGISTRY=localhost:23456/")) {
+			t.Errorf("builder %q with boards %q: %s must build during a turn on it:\n%s", c.builder, c.file, c.want, all)
+		}
+	}
+
+	h, cmd, _ := newHost(t, map[string][]string{})
+	if _, err := h.Push(context.Background(), PushRequest{Source: checkout(t, "main"), Builder: "-oProxyCommand=x"}); err == nil || !strings.Contains(err.Error(), "ssh alias or host") || cmd.ran("task ") {
+		t.Errorf("a builder ssh would read as an option must be refused: %v", err)
+	}
+}
+
+func TestAPushThatBuildsHereStartsTheBuilderUpLeftAloneAndStillCleansTheFlaggedBoards(t *testing.T) {
+	h, cmd, _ := newHost(t, map[string][]string{"app-bricks/tps": {"main"}})
+	builderBoard(t, h)
+	cmd.answers["docker buildx inspect "+BuilderName] = result{out: "Status: stopped\n"}
+	res, err := h.Push(context.Background(), PushRequest{Source: checkout(t, "main"), Targets: []string{"tps"}, SkipWheel: true, Builder: Local})
+	if err != nil || res.Error != "" {
+		t.Fatalf("unexpected result: %+v %v", res, err)
+	}
+	all := strings.Join(cmd.commands, "\n")
+	if !cmd.ran("docker buildx inspect --bootstrap "+BuilderName) || !cmd.ran("docker update --restart=no "+builderContainer) || !cmd.ran("task build:containers PUSH=1 -- tps") {
+		t.Errorf("the push must start the builder of this machine, without automatic restarts, and build on it:\n%s", all)
+	}
+	if !cmd.ran(boardEnv + " docker builder prune --force --filter until=72h") {
+		t.Errorf("the cleanup covers the flagged board wherever the push built:\n%s", all)
+	}
+}
+
+func TestABorrowedBoardGetsNothingLeftOnIt(t *testing.T) {
+	req := PushRequest{Source: checkout(t, "main"), Targets: []string{"tps"}, SkipWheel: true, Builder: "unoq"}
+	held := func(cmd *fakeCommander) {
+		cmd.answers["docker image ls"] = result{out: strings.Join([]string{
+			"localhost:23456/app-bricks/tps:main",
+			"localhost:20001/app-bricks/tps:other",
+			"ghcr.io/arduino/app-bricks/tps:main",
+		}, "\n")}
+	}
+	givenBack := []string{unoqEnv + " docker image rm localhost:23456/app-bricks/tps:main", unoqEnv + " docker builder prune --force --all"}
+
+	h, cmd, _ := newHost(t, map[string][]string{"app-bricks/tps": {"main"}})
+	builderBoard(t, h)
+	_, turns := turnOn(h)
+	held(cmd)
+	res, err := h.Push(context.Background(), req)
+	if err != nil || res.Error != "" || res.BuiltOn != "unoq" || *turns != 0 {
+		t.Fatalf("unexpected result: %+v %v", res, err)
+	}
+	all := strings.Join(cmd.commands, "\n")
+	pushed := slices.Index(cmd.commands, unoqEnv+" docker push localhost:23456/app-bricks/tps:main")
+	for _, command := range givenBack {
+		if at := slices.Index(cmd.commands, command); pushed < 0 || at < pushed {
+			t.Errorf("once pushed, the images it built and its whole build cache must leave a board that is not flagged: %q missing\n%s", command, all)
+		}
+	}
+	if cmd.ran("tps:other") || cmd.ran("rm ghcr.io") || cmd.ran(unoqEnv+" docker builder prune --force --filter") {
+		t.Errorf("nothing else on the borrowed board is the tool's to touch, and no later cleanup reaches it:\n%s", all)
+	}
+	if !cmd.ran(boardEnv+" docker builder prune --force --filter until=72h") || cmd.ran(boardEnv+" docker builder prune --force --all") {
+		t.Errorf("the flagged board keeps its cache under the 3-day rule:\n%s", all)
+	}
+
+	h, cmd, _ = newHost(t, map[string][]string{})
+	_, turns = turnOn(h)
+	held(cmd)
+	cmd.answers["task build:containers"] = result{out: "boom", code: 1}
+	res, err = h.Push(context.Background(), req)
+	if err != nil || res.Error != "build failed" || *turns != 0 {
+		t.Fatalf("unexpected result: %+v %v", res, err)
+	}
+	for _, command := range givenBack {
+		if !slices.Contains(cmd.commands, command) {
+			t.Errorf("a failed build must give the board back as clean: %q missing\n%s", command, strings.Join(cmd.commands, "\n"))
 		}
 	}
 }
@@ -229,15 +342,15 @@ func TestUpAndDownTrimTheCacheOfTheBuilderBoardAndLeaveTheBuilderOfThisMachineAl
 	if !cmd.ran("docker update --restart=no arduino-test-buddy-registry") || cmd.ran("buildx_buildkit") {
 		t.Errorf("only the registry is the tool's to keep from restarting:\n%s", all)
 	}
-	if st.BuilderBoard != "ventunoq" || st.Trimmed != "1.2GB" || st.Skipped != "" || !cmd.ran(trim) {
+	if !slices.Equal(st.BuilderBoards, []string{"ventunoq"}) || st.Trimmed != "1.2GB on ventunoq" || st.Skipped != "" || !cmd.ran(trim) {
 		t.Errorf("up must name the board that builds and trim its cache: %+v\n%s", st, all)
 	}
 	delete(cmd.answers, "docker ps")
 	cmd.commands = nil
 	if st, err = h.Status(context.Background()); err != nil || !st.Up() || st.Builder != Stopped || cmd.ran("DOCKER_HOST") {
-		t.Errorf("with a builder board the tool is up once the registry runs, and the status never reaches the board: %+v %v", st, err)
+		t.Errorf("the tool is up once the registry runs, and the status never reaches the board: %+v %v", st, err)
 	}
-	if st, err = h.Down(context.Background()); err != nil || st.Trimmed != "1.2GB" || !cmd.ran(trim) || cmd.ran("buildx prune") {
+	if st, err = h.Down(context.Background()); err != nil || st.Trimmed != "1.2GB on ventunoq" || !cmd.ran(trim) || cmd.ran("buildx prune") {
 		t.Errorf("down must trim the cache of the board: %+v %v\n%s", st, err, strings.Join(cmd.commands, "\n"))
 	}
 }
@@ -308,7 +421,7 @@ func TestNothingIsCleanedWhileTheBuilderBoardIsAway(t *testing.T) {
 	if len(reg.deleted) != 0 || len(st.Dropped) != 0 || cmd.ran("image rm") || cmd.ran("builder prune") || cmd.ran("garbage-collect") {
 		t.Errorf("the board keeps its cache and the registry the tags the board still holds, for the next attempt: %v %v\n%s", reg.deleted, st.Dropped, all)
 	}
-	skipped := "ventunoq keeps its build cache and its images, and the registry its tags: ssh: connect to host ventunoq port 22: Operation timed out"
+	skipped := "it keeps its build cache and its images, and the registry its tags: ventunoq: ssh: connect to host ventunoq port 22: Operation timed out"
 	if len(st.Tags) != 2 || !strings.Contains(st.Skipped, skipped) {
 		t.Errorf("the status must still list the stale tag and say why nothing was cleaned: %+v", st)
 	}
@@ -333,19 +446,60 @@ func TestPruneTagRemovesItFromTheBuilderBoardToo(t *testing.T) {
 	}
 }
 
-func TestPruneEmptiesTheCacheWhereTheBuildsRun(t *testing.T) {
+func TestPruneEmptiesTheCacheOfThisMachineAndOfTheBuilderBoards(t *testing.T) {
 	h, cmd, _ := newHost(t, map[string][]string{})
 	builderBoard(t, h)
 	if _, err := h.Prune(context.Background(), PruneRequest{Cache: true}); err != nil {
 		t.Fatal(err)
 	}
-	if !cmd.ran(boardEnv+" docker builder prune --force --all") || cmd.ran("buildx prune") {
-		t.Errorf("the cache to empty is the one of the builder board:\n%s", strings.Join(cmd.commands, "\n"))
+	if !cmd.ran(boardEnv+" docker builder prune --force --all") || !cmd.ran("docker buildx prune --builder "+BuilderName+" --force --all") {
+		t.Errorf("the cache must go from the builder board and from the running builder of this machine:\n%s", strings.Join(cmd.commands, "\n"))
+	}
+	cmd.commands = nil
+	cmd.answers["docker buildx inspect "+BuilderName] = result{out: "Status: stopped\n"}
+	if _, err := h.Prune(context.Background(), PruneRequest{Cache: true}); err != nil || !cmd.ran(boardEnv+" docker builder prune --force --all") || cmd.ran("buildx prune") {
+		t.Errorf("a stopped builder of this machine must stay stopped: %v\n%s", err, strings.Join(cmd.commands, "\n"))
 	}
 	cmd.commands = nil
 	away(cmd)
 	if _, err := h.Prune(context.Background(), PruneRequest{Cache: true}); !errors.Is(err, errBoardAway) || cmd.ran("builder prune") {
 		t.Errorf("with the board away the prune must fail: %v", err)
+	}
+}
+
+func TestWithSeveralBuilderBoardsATagGoesOnlyWhenEveryOneAnswers(t *testing.T) {
+	two := func() (*Host, *fakeCommander, *fakeRegistry) {
+		h, cmd, reg := staleOnBoard(t)
+		boards(t, h, "boards:\n  - ssh:\n      alias: ventunoq\n    builder: true\n  - ssh:\n      alias: unoq\n    builder: true\n")
+		return h, cmd, reg
+	}
+	h, cmd, reg := two()
+	st, err := h.Up(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(cmd.commands, "\n")
+	if !slices.Equal(reg.deleted, []string{"app-bricks/tps:forgotten"}) || !slices.Contains(cmd.commands, boardImagesRemoved) || !cmd.ran(unoqEnv+" docker image rm localhost:20001/app-bricks/tps:forgotten") {
+		t.Errorf("a stale tag must leave the registry and every flagged board: %v\n%s", reg.deleted, all)
+	}
+	if !cmd.ran(boardEnv+" docker builder prune --force --filter until=72h") || !cmd.ran(unoqEnv+" docker builder prune --force --filter until=72h") || st.Skipped != "" {
+		t.Errorf("every flagged board must have its cache trimmed: %+v\n%s", st, all)
+	}
+
+	h, cmd, reg = two()
+	cmd.answers[unoqEnv+" docker version"] = result{out: "ssh: connect to host unoq port 22: Operation timed out", code: 255}
+	if st, err = h.Up(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	all = strings.Join(cmd.commands, "\n")
+	if len(reg.deleted) != 0 || cmd.ran("image rm") || !strings.Contains(st.Skipped, "unoq: ssh: connect to host unoq") || strings.Contains(st.Skipped, "ventunoq:") {
+		t.Errorf("with one board away no tag goes, and up names that board: %v %+v\n%s", reg.deleted, st, all)
+	}
+	if !cmd.ran(boardEnv+" docker builder prune --force --filter until=72h") || cmd.ran(unoqEnv+" docker builder prune") {
+		t.Errorf("the board that answers still has its cache trimmed:\n%s", all)
+	}
+	if _, err := h.Prune(context.Background(), PruneRequest{Tag: "forgotten"}); !errors.Is(err, errBoardAway) || len(reg.deleted) != 0 {
+		t.Errorf("a prune must fail while one flagged board is away: %v %v", err, reg.deleted)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -44,42 +45,63 @@ func boardsFile() string {
 	return ""
 }
 
-// builder is the SSH target of the board flagged `builder: true` in the boards file: a push builds the images there. Empty when no board is flagged or the file is missing: a push then builds on this machine.
-func (h *Host) builder() (string, error) {
+// Local names this machine as the builder of a push.
+const Local = "local"
+
+// builders lists the SSH targets of the boards flagged `builder: true` in the boards file, in the order of the file: the first one builds by default, and the tool maintains the build cache and the images of the tags on all of them. Empty when no board is flagged or the file is missing: pushes then build on this machine.
+func (h *Host) builders() ([]string, error) {
 	if h.BoardsFile == "" {
-		return "", nil
+		return nil, nil
 	}
 	f, err := os.Open(h.BoardsFile)
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer f.Close()
 	var file struct {
 		Boards []boardEntry `yaml:"boards"`
 	}
 	if err := yaml.NewDecoder(f).Decode(&file); err != nil && !errors.Is(err, io.EOF) {
-		return "", fmt.Errorf("%s: %w", h.BoardsFile, err)
+		return nil, fmt.Errorf("%s: %w", h.BoardsFile, err)
 	}
-	target := ""
+	var targets []string
 	for _, b := range file.Boards {
-		if !b.Builder {
+		if !b.Builder || slices.Contains(targets, b.target()) {
 			continue
 		}
-		if target != "" {
-			return "", fmt.Errorf("%s flags more than one board as builder: keep `builder: true` on one", h.BoardsFile)
+		if err := checkTarget(b.target()); err != nil {
+			return nil, fmt.Errorf("%s: %w", h.BoardsFile, err)
 		}
-		// A target ssh would read as an option is refused: an option can run a program on this machine.
-		if target = b.target(); target == "" || strings.HasPrefix(target, "-") || strings.ContainsAny(target, " \t/") {
-			return "", fmt.Errorf("%s: the builder board needs an ssh alias or host, got %q", h.BoardsFile, target)
-		}
+		targets = append(targets, b.target())
 	}
-	return target, nil
+	return targets, nil
 }
 
-// boardEngine points docker at the engine of the builder board and at that engine's own builder, whatever the developer's shell selects.
+// checkTarget refuses a target ssh would read as an option: an option can run a program on this machine.
+func checkTarget(target string) error {
+	if target == "" || strings.HasPrefix(target, "-") || strings.ContainsAny(target, " \t/") {
+		return fmt.Errorf("a builder board needs an ssh alias or host, got %q", target)
+	}
+	return nil
+}
+
+// pick is where a push builds: the builder asked for, else the first flagged board, else this machine, which an empty board names. A board that is not flagged is borrowed: no later cleanup knows about it, so the push leaves nothing on it.
+func pick(asked string, flagged []string) (board string, borrowed bool, err error) {
+	switch {
+	case asked == Local:
+		return "", false, nil
+	case asked != "":
+		return asked, !slices.Contains(flagged, asked), checkTarget(asked)
+	case len(flagged) > 0:
+		return flagged[0], false, nil
+	}
+	return "", false, nil
+}
+
+// boardEngine points docker at the engine of a builder board and at that engine's own builder, whatever the developer's shell selects.
 func boardEngine(target string) []string {
 	return []string{"DOCKER_HOST=ssh://" + target, "DOCKER_CONTEXT=", "BUILDX_BUILDER="}
 }

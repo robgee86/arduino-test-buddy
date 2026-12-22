@@ -20,7 +20,7 @@ The result lists every image the registry holds under the tag after the push, so
 
 ### Building on a board
 
-Flag one board with `builder: true` in `~/.config/arduino-test-buddy/boards.yaml` and every push builds the images on that board instead of on the developer machine; without the flag nothing changes. It is for a machine that cannot build them, such as one behind a proxy that inspects TLS: the downloads inside the build steps do not trust the proxy's certificates, and a board is not behind it.
+Flag a board with `builder: true` in `~/.config/arduino-test-buddy/boards.yaml` and pushes build the images on that board instead of on the developer machine; without a flagged board nothing changes. It is for a machine that cannot build them, such as one behind a proxy that inspects TLS: the downloads inside the build steps do not trust the proxy's certificates, and a board is not behind it.
 
 ```yaml
 boards:
@@ -30,22 +30,33 @@ boards:
     builder: true
 ```
 
+A push builds in the first place that applies:
+
+1. `push --builder <board>` builds on that board, given as an SSH alias or `user@host`; `push --builder local` builds on the developer machine.
+2. The first board flagged `builder: true` in the boards file.
+3. The developer machine.
+
+`--builder` is about where the images are built; `--board` stays the board to test on, and a push does not read it. Several boards can be flagged: the first in the file builds by default, the others build when `--builder` names them, and the tool maintains the disk of all of them. The tool never picks a board by how busy it is.
+
+A board named with `--builder` that is not flagged is borrowed. No later cleanup knows about it, so the push itself removes the images it built and empties the board's build cache, also when the build fails or is interrupted. Each push on a borrowed board therefore builds from scratch, and a run on it pulls the images like on any other board. Flag the board to keep the cache and the images between pushes.
+
 The wheel is still built on the developer machine. The push then takes the session's turn on the builder board, as a `run` does, and runs the repository's `task build:containers` against the board's Docker over SSH, so the build reads the checkout from the developer machine and downloads everything on the board. The images land in the board's Docker, and each one is pushed from there into the registry on the developer machine, through the tunnel of the turn. The result names the board as `built_on` and says how long the push waited for it.
 
 - **Every other board pulls as before.** The registry holds the same images whoever built them, so one push still serves several boards.
-- **A run on the builder board transfers nothing.** It asks the registry for the tag, gets the digest its Docker already holds, and finds every layer there.
+- **A run on the board that built the tag transfers nothing**, when that board is flagged. It asks the registry for the tag, gets the digest its Docker already holds, and finds every layer there.
 - **The builder board can push, never delete.** For the length of the push, its end of the tunnel accepts uploads; deletes are refused. A board that only runs apps reaches the registry for pulls only.
 - **One copy of the tag stays on the builder board.** Each push names its images after a fresh tunnel port, then drops the copies of the same images that an earlier push or run of the tag left under other ports. A copy a container still uses is refused by Docker and stays until `cleanup`.
-- **A tag leaves the builder board when it leaves the registry.** `prune --tag` and the 3 days rule remove the tag's images from the board's Docker first, then from the registry, so both ways of building give the disk back by the same rules. An image a container still uses stays until `cleanup`.
-- **Nothing is cleaned while the board is away.** When the board does not answer within 30 seconds, it keeps its build cache and the registry keeps the tags, as the record of what the board holds: `prune` fails before removing anything, and `up` and `down` say that the cleanup was skipped and leave it to the next `up`, `down` or `push`.
-- **Tested on a VENTUNO Q**, whose Docker uses the containerd image store. A board with the classic image store is untested as a builder, and the SBOM the build attaches to each image needs the containerd one.
-- **`up`, `down` and `status` work while the board is off.** `status` never contacts it; `up` and `down` contact it for the cleanup only. `up` starts only the registry, and `status` names the board that builds. The builder of the developer machine is left as it is: `down` stops it if it runs, and `prune --all` removes it.
+- **A tag leaves the flagged boards when it leaves the registry.** `prune --tag` and the 3 days rule remove the tag's images from the Docker of every flagged board first, then from the registry, so both ways of building give the disk back by the same rules. An image a container still uses stays until `cleanup`.
+- **One cleanup covers the developer machine and every flagged board**, wherever the last push built. `up`, `down` and every push drop the build cache no push used for 3 days on each of them, and `prune --cache` empties it on each of them.
+- **No tag is dropped while a flagged board is away.** When a board does not answer within 30 seconds, it keeps its build cache and the registry keeps the tags, as the record of what the board may hold: `prune` fails before removing anything, and `up`, `down` and `push` still trim the cache of the places that answer, say which board was away and leave the tags to the next `up`, `down` or `push`.
+- **The board needs the containerd image store**, as on a VENTUNO Q. The build attaches an SBOM to each image, which the classic image store cannot hold: on a UNO Q the build fails at once with `Attestation is not supported for the docker driver`.
+- **`up`, `down` and `status` work while the boards are off.** `status` never contacts them and lists the flagged boards; `up` and `down` contact them for the cleanup only. With a flagged board `up` starts only the registry: a push that builds on the developer machine starts its builder by itself, `down` stops it, and `prune --all` removes it.
 
 ## up, down, status
 
 The tool runs two containers on the developer machine: the registry the boards pull from and the builder, which buildx runs in its own container. Nothing runs until `up`, and neither container restarts with Docker or after a reboot.
 
-- `up` creates what is missing and starts what is stopped, waits until the registry answers, then drops the build cache and the tags no push used for 3 days.
+- `up` creates what is missing and starts what is stopped, waits until the registry answers, then drops the build cache and the tags no push used for 3 days. With a board flagged as builder it leaves the builder alone, see [Building on a board](#building-on-a-board).
 - `down` waits for running pushes, prunes and board runs to end, drops the build cache and the tags no push used for 3 days, then stops both. The rest of their data stays for the next `up`.
 - `status` reports both states, the registry folder and its size, the build cache size, and every tag with its images and last push time, oldest first, marking tags not pushed for 3 days as stale: the next `up`, `down` or `push` drops them. It reads the tags from the registry folder, so it works while the tool is down, and it starts nothing.
 
@@ -55,7 +66,7 @@ A tag lives 3 days from its last push. Only a push dates it: a board run does no
 
 ## prune
 
-Gives back disk on the developer machine, after running pushes and board runs end. `--tag` deletes the tag's images, from the Docker of the builder board too, and frees the layers no other tag uses, ahead of the 3 days after which the tool drops it by itself; `--cache` empties the build cache where the builds run, the developer machine or the builder board; `--all` removes the registry container, its folder and the builder with its cache, and on the builder board the images of every tag and the build cache. It touches nothing outside the tool's registry, folder and builder, and on that board its build cache and the images of the pruned tags.
+Gives back disk on the developer machine, after running pushes and board runs end. `--tag` deletes the tag's images, from the Docker of the boards flagged as builder too, and frees the layers no other tag uses, ahead of the 3 days after which the tool drops it by itself; `--cache` empties the build cache of the developer machine and of those boards; `--all` removes the registry container, its folder and the builder with its cache, and on those boards the images of every tag and the build cache. It touches nothing outside the tool's registry, folder and builder, and on those boards their build cache and the images of the pruned tags.
 
 ## preflight
 

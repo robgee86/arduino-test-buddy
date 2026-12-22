@@ -42,7 +42,7 @@ func New() *cobra.Command {
 		SilenceErrors: true,
 	}
 	pf := root.PersistentFlags()
-	pf.StringVar(&opts.board, "board", os.Getenv("ARDUINO_BOARD"), "SSH alias or user@host of the board (env ARDUINO_BOARD)")
+	pf.StringVar(&opts.board, "board", os.Getenv("ARDUINO_BOARD"), "SSH alias or user@host of the board to test on (env ARDUINO_BOARD)")
 	pf.StringVar(&opts.tag, "tag", os.Getenv("ARDUINO_BOARD_TAG"), "tag of the session's dev images; empty runs the released stack (env ARDUINO_BOARD_TAG)")
 	pf.StringVar(&opts.registry, "registry", "", "registry prefix of the dev images; empty pulls from the host registry through a tunnel, "+board.LoadedRegistry+" for images loaded by hand")
 	pf.StringVar(&opts.format, "format", "text", "output format: text or json")
@@ -119,7 +119,7 @@ func preflightCmd(o *options) *cobra.Command {
 }
 
 func upCmd(o *options) *cobra.Command {
-	return o.hostCmd("up", "Power up: create or start the registry on this machine, and the builder unless a board builds",
+	return o.hostCmd("up", "Power up: create or start the registry on this machine, and the builder unless a board is flagged as builder",
 		func(ctx context.Context, h *host.Host) (any, error) { return h.Up(ctx) })
 }
 
@@ -135,7 +135,7 @@ func statusCmd(o *options) *cobra.Command {
 
 func pushCmd(o *options) *cobra.Command {
 	req := host.PushRequest{}
-	cmd := o.hostCmd("push", "Build the wheel and the images of a checkout, on this machine or on the board flagged as builder, and push them to the registry of this machine",
+	cmd := o.hostCmd("push", "Build the wheel and the images of a checkout, on this machine or on a board, and push them to the registry of this machine",
 		func(ctx context.Context, h *host.Host) (any, error) {
 			req.Tag = o.tag
 			return h.Push(ctx, req)
@@ -144,6 +144,7 @@ func pushCmd(o *options) *cobra.Command {
 	f.StringVar(&req.Source, "source", "", "app-bricks-py checkout to build from; default the current folder when it is one, else the source set in ~/.config/arduino-test-buddy/config.yaml")
 	f.StringSliceVar(&req.Targets, "targets", nil, "names of the bake targets to build and push, default every container")
 	f.BoolVar(&req.SkipWheel, "skip-wheel", false, "reuse dist/ instead of rebuilding the wheel")
+	f.StringVar(&req.Builder, "builder", "", "where this push builds: "+host.Local+" for this machine, or the SSH alias or user@host of a board; default the first board flagged builder: true in boards.yaml, else this machine. A board that is not flagged builds from scratch and the push leaves nothing on it")
 	return cmd
 }
 
@@ -154,8 +155,8 @@ func pruneCmd(o *options) *cobra.Command {
 			req.Tag = o.tag
 			return h.Prune(ctx, req)
 		})
-	cmd.Flags().BoolVar(&req.Cache, "cache", false, "empty the build cache where the builds run, this machine or the builder board")
-	cmd.Flags().BoolVar(&req.All, "all", false, "remove the registry, its folder and the builder with its cache, and on the builder board the images of every tag and the build cache")
+	cmd.Flags().BoolVar(&req.Cache, "cache", false, "empty the build cache of this machine and of the boards flagged as builder")
+	cmd.Flags().BoolVar(&req.All, "all", false, "remove the registry, its folder and the builder with its cache, and on the boards flagged as builder the images of every tag and the build cache")
 	return cmd
 }
 

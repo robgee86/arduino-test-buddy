@@ -44,11 +44,11 @@ Defaults for the board, tag, registry and turn wait can be baked into the regist
 
 | Tool | Operation | Notes |
 |---|---|---|
-| `buddy_up` | up | starts the registry and the builder, only the registry when a board builds; drops cache and tags not pushed for 3 days, on the builder board when one builds, and says so when that board does not answer |
-| `buddy_down` | down | waits for running pushes and runs, drops cache and tags not pushed for 3 days, on the builder board when one builds, then stops both |
+| `buddy_up` | up | starts the registry and the builder, only the registry when a board is flagged as builder; drops cache and tags not pushed for 3 days, on the flagged boards too, and says so when one does not answer |
+| `buddy_down` | down | waits for running pushes and runs, drops cache and tags not pushed for 3 days, on the flagged boards too, then stops both |
 | `buddy_status` | status | read-only, starts nothing |
-| `buddy_push` | push | needs the tool up; minutes on the first build of a machine; builds on the board flagged as builder, queueing for its turn |
-| `buddy_prune` | prune | destructive, scoped to the tool's registry and builder, and on the builder board its build cache and the pruned tag's images |
+| `buddy_push` | push | needs the tool up; minutes on the first build of a machine; builds on the first board flagged as builder, queueing for its turn, else on this machine; `builder` names another place for one push and is the user's choice |
+| `buddy_prune` | prune | destructive, scoped to the tool's registry and builder, and on the boards flagged as builder their build cache and the pruned tag's images |
 | `board_preflight` | preflight | read-only |
 | `board_examples` | examples | read-only |
 | `board_run` | run | queues for the board's turn, then blocks until the marker or the timeout |

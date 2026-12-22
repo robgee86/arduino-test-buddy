@@ -35,6 +35,13 @@ func (f *fakeCommander) Run(_ context.Context, _ string, env []string, name stri
 	defer f.mu.Unlock()
 	line := strings.TrimSpace(strings.Join(env, " ") + " " + name + " " + strings.Join(args, " "))
 	f.commands = append(f.commands, line)
+	// A container that down stopped runs again once it is started.
+	switch {
+	case strings.HasPrefix(line, "docker start "+RegistryName):
+		delete(f.answers, "docker ps")
+	case strings.HasPrefix(line, "docker buildx inspect --bootstrap "+BuilderName):
+		delete(f.answers, "docker buildx inspect "+BuilderName)
+	}
 	for prefix, r := range f.answers {
 		if strings.Contains(line, prefix) {
 			return r.out, r.code
@@ -49,7 +56,7 @@ func (f *fakeCommander) Run(_ context.Context, _ string, env []string, name stri
 	return "", 0
 }
 
-// down makes the fake report both containers stopped.
+// down makes the fake report both containers stopped until they are started.
 func (f *fakeCommander) down() {
 	f.answers["docker ps"] = result{out: "exited\n"}
 	f.answers["docker buildx inspect "+BuilderName] = result{out: "Status: stopped\n"}
@@ -341,7 +348,7 @@ func TestUpCreatesWhatIsMissingWithoutAutomaticRestarts(t *testing.T) {
 	if !cmd.ran("docker buildx create --name arduino-test-buddy --driver docker-container --driver-opt network=host --bootstrap") {
 		t.Error("a missing builder must be created with host networking")
 	}
-	if !cmd.ran("docker update --restart=no arduino-test-buddy-registry buildx_buildkit_arduino-test-buddy0") {
+	if !cmd.ran("docker update --restart=no arduino-test-buddy-registry") || !cmd.ran("docker update --restart=no buildx_buildkit_arduino-test-buddy0") {
 		t.Error("neither container may restart with Docker")
 	}
 }
@@ -542,7 +549,8 @@ func TestPruneWaitsForRunningPushesAndAPushSkipsPruningDuringOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	pushedAgo(t, h, "app-bricks/tps", "forgotten", 30*24*time.Hour)
-	steps, dropped, _ := h.pruneUnused(context.Background(), "")
+	swept := h.pruneUnused(context.Background(), nil)
+	steps, dropped := swept.steps, swept.dropped
 	if len(steps) != 1 || !strings.Contains(steps[0].Name, "skipped") || len(dropped) != 0 || len(reg.deleted) != 0 || cmd.ran("buildx prune") {
 		t.Errorf("pruning during another push must be skipped, cache and tags alike: %+v %v %v", steps, dropped, reg.deleted)
 	}

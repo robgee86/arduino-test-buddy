@@ -2,7 +2,7 @@
 
 Test App Bricks on a real Arduino board from your machine. One binary, two faces: a CLI for you and CI, an MCP server for Claude Code and other agents. Same operations, same structured results.
 
-It replaces the SSH juggling of a board test session with a handful of calls that cannot step on each other. Images are built once, on your machine or on a board you flag as builder, and pushed to a registry on your machine; each board pulls only what its apps use, through a tunnel that lives for one run. Sessions sharing a board take turns, every `arduino-app-cli` call is serialized, logs come back cut to the current run, and cleanup removes only what the session created. Nothing runs in the background: `up` starts the tool's two containers, the registry and the builder, and `down` stops them. Everything it keeps on your machine is one folder and one builder, both removable with one command.
+It replaces the SSH juggling of a board test session with a handful of calls that cannot step on each other. Images are built once, on your machine or on a board, and pushed to a registry on your machine; each board pulls only what its apps use, through a tunnel that lives for one run. Sessions sharing a board take turns, every `arduino-app-cli` call is serialized, logs come back cut to the current run, and cleanup removes only what the session created. Nothing runs in the background: `up` starts the tool's two containers, the registry and the builder, and `down` stops them. Everything it keeps on your machine is one folder and one builder, both removable with one command.
 
 ## Install
 
@@ -41,7 +41,7 @@ $ arduino-test-buddy --tag my-branch prune                       # give its regi
 $ arduino-test-buddy down                                        # stop both containers; the data stays for the next up
 ```
 
-When your machine cannot build the images, for example behind a proxy that inspects TLS, flag a board with `builder: true` in `~/.config/arduino-test-buddy/boards.yaml`: `push` then builds on that board, see [docs/operations.md](docs/operations.md#building-on-a-board).
+When your machine cannot build the images, for example behind a proxy that inspects TLS, flag a board with `builder: true` in `~/.config/arduino-test-buddy/boards.yaml`: `push` then builds on that board. `push --builder <board>` or `push --builder local` chooses the place for one push, see [docs/operations.md](docs/operations.md#building-on-a-board).
 
 `--board` and `--tag` can come from `ARDUINO_BOARD` and `ARDUINO_BOARD_TAG`; `--format json` prints the full result. A test app is a normal app folder whose `main.py` prints `BOARD-TEST PASS|FAIL: <check>` lines and ends with `BOARD-TEST SUMMARY: <passed>/<total>`; `run` returns as soon as that line appears.
 

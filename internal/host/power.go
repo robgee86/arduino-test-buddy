@@ -26,25 +26,25 @@ const (
 // builderContainer is the container buildx runs the builder in.
 const builderContainer = "buildx_buildkit_" + BuilderName + "0"
 
-// ErrDown is returned by every operation that needs the registry or the builder of this machine while they are powered down.
+// ErrDown is returned by every operation that needs the registry while it is powered down.
 var ErrDown = errors.New("arduino-test-buddy is down: run `arduino-test-buddy up` first")
 
 // Status is whether the two containers run, where the data is, how much of it there is and how old each tag is.
 type Status struct {
 	Registry string `json:"registry"`
-	// Builder is the state of the builder of this machine, which a push uses unless a board builds.
+	// Builder is the state of the builder of this machine, which a push that builds here uses and starts when it is stopped.
 	Builder string `json:"builder"`
-	// BuilderBoard is the board flagged as builder in the boards file: a push builds there and never starts the builder of this machine.
-	BuilderBoard string `json:"builder_board,omitempty"`
-	URL          string `json:"url"`
-	Path         string `json:"path"`
-	SizeMB       int64  `json:"size_mb"`
-	Cache        string `json:"build_cache,omitempty"`
-	// Trimmed is what up or down gave back by dropping build cache no push used for 3 days.
+	// BuilderBoards are the boards flagged as builder in the boards file: a push builds on the first one unless told otherwise, and the tool maintains the disk of all of them.
+	BuilderBoards []string `json:"builder_boards,omitempty"`
+	URL           string   `json:"url"`
+	Path          string   `json:"path"`
+	SizeMB        int64    `json:"size_mb"`
+	Cache         string   `json:"build_cache,omitempty"`
+	// Trimmed is what up or down gave back by dropping build cache no push used for 3 days, with the board it was on.
 	Trimmed string `json:"cache_trimmed,omitempty"`
 	// Dropped are the tags up or down deleted because no push touched them for 3 days.
 	Dropped []string `json:"tags_dropped,omitempty"`
-	// Skipped is why up or down cleaned nothing: the builder board, which holds the cache and the images of the tags, did not answer.
+	// Skipped is why up or down dropped no stale tag: a builder board, which may hold its images, did not answer.
 	Skipped string `json:"cleanup_skipped,omitempty"`
 	Tags    []Tag  `json:"tags"`
 }
@@ -68,14 +68,12 @@ func (t Tag) refs() []string {
 // Stale reports whether no push touched the tag for longer than the tool keeps it: the next up, down or push drops it.
 func (t Tag) Stale(now time.Time) bool { return now.Sub(t.Pushed) > keep }
 
-// Up reports whether a push can run: the registry runs, and so does the builder of this machine unless a board builds.
-func (s *Status) Up() bool {
-	return s.Registry == Running && (s.BuilderBoard != "" || s.Builder == Running)
-}
+// Up reports whether a push or a board run can start: the registry runs. A push that builds on this machine starts its builder by itself.
+func (s *Status) Up() bool { return s.Registry == Running }
 
-// Up creates or starts the registry and, unless a board builds, the builder, then drops the cache and the tags no push used for 3 days. Neither restarts with Docker, so nothing runs until the next up. With a builder board the cache and the images of the tags are there: when it does not answer, up cleans nothing and says so.
+// Up creates or starts the registry and, unless a board builds by default, the builder, then drops the cache and the tags no push used for 3 days. Neither restarts with Docker, so nothing runs until the next up. A builder board that does not answer keeps its cache, and the stale tags stay: up says so.
 func (h *Host) Up(ctx context.Context) (*Status, error) {
-	board, err := h.builder()
+	flagged, err := h.builders()
 	if err != nil {
 		return nil, err
 	}
@@ -100,40 +98,50 @@ func (h *Host) Up(ctx context.Context) (*Status, error) {
 			return nil, err
 		}
 	}
-	owned := []string{RegistryName}
-	if board == "" {
-		switch builder {
-		case Missing:
-			// Host networking lets the builder push to the registry on localhost.
-			if err := h.do(ctx, "create the builder", "docker", "buildx", "create", "--name", BuilderName,
-				"--driver", "docker-container", "--driver-opt", "network=host", "--bootstrap"); err != nil {
-				return nil, err
-			}
-		case Stopped:
-			if err := h.do(ctx, "start the builder", "docker", "buildx", "inspect", "--bootstrap", BuilderName); err != nil {
-				return nil, err
-			}
-		}
-		owned = append(owned, builderContainer)
-	}
-	// Containers made before up/down existed restarted with Docker; this keeps every start explicit.
-	if err := h.do(ctx, "disable automatic restarts", "docker", append([]string{"update", "--restart=no"}, owned...)...); err != nil {
+	if err := h.noRestart(ctx, RegistryName); err != nil {
 		return nil, err
+	}
+	if len(flagged) == 0 {
+		if err := h.startBuilder(ctx, builder); err != nil {
+			return nil, err
+		}
 	}
 	if err := h.waitReady(ctx); err != nil {
 		return nil, err
 	}
-	steps, dropped, away := h.pruneUnused(ctx, board)
+	swept := h.pruneUnused(ctx, flagged)
 	st, err := h.Status(ctx)
 	if err == nil {
-		st.Trimmed, st.Dropped, st.Skipped = field(steps[0].Output, "Total:"), dropped, reason(away)
+		st.Trimmed, st.Dropped, st.Skipped = swept.trimmed, swept.dropped, swept.skipped
 	}
 	return st, err
 }
 
-// Down waits for running pushes, runs and prunes to end, drops the cache and the tags no push used for 3 days, then stops both containers; the rest of their data stays for the next up; with the builder board away it cleans nothing and says so.
+// startBuilder creates the builder of this machine or starts it, and keeps Docker from restarting it by itself.
+func (h *Host) startBuilder(ctx context.Context, state string) error {
+	switch state {
+	case Missing:
+		// Host networking lets the builder push to the registry on localhost.
+		if err := h.do(ctx, "create the builder", "docker", "buildx", "create", "--name", BuilderName,
+			"--driver", "docker-container", "--driver-opt", "network=host", "--bootstrap"); err != nil {
+			return err
+		}
+	case Stopped:
+		if err := h.do(ctx, "start the builder", "docker", "buildx", "inspect", "--bootstrap", BuilderName); err != nil {
+			return err
+		}
+	}
+	return h.noRestart(ctx, builderContainer)
+}
+
+// noRestart keeps every start explicit: containers made before up/down existed restarted with Docker.
+func (h *Host) noRestart(ctx context.Context, container string) error {
+	return h.do(ctx, "disable automatic restarts", "docker", "update", "--restart=no", container)
+}
+
+// Down waits for running pushes, runs and prunes to end, drops the cache and the tags no push used for 3 days, then stops both containers; the rest of their data stays for the next up. A builder board that does not answer keeps its cache, and the stale tags stay: down says so.
 func (h *Host) Down(ctx context.Context) (*Status, error) {
-	board, err := h.builder()
+	flagged, err := h.builders()
 	if err != nil {
 		return nil, err
 	}
@@ -144,17 +152,8 @@ func (h *Host) Down(ctx context.Context) (*Status, error) {
 	defer exclusive.release()
 	registry, builder := h.state(ctx)
 	// The end of a working session is a cleanup point too, so a cache or a tag nobody pushes to again doesn't stay forever.
-	away := h.reach(ctx, board)
-	trimmed := ""
-	// The builder of this machine is trimmed only while it runs: buildx would boot a stopped one.
-	if away == nil && (board != "" || builder == Running) {
-		trimmed = field(h.trimCache(ctx, board).Output, "Total:")
-	}
-	var dropped []string
+	swept := h.sweep(ctx, flagged)
 	if registry == Running {
-		if away == nil {
-			dropped, _ = h.dropStaleTags(ctx, board)
-		}
 		if err := h.do(ctx, "stop the registry", "docker", "stop", RegistryName); err != nil {
 			return nil, err
 		}
@@ -166,7 +165,7 @@ func (h *Host) Down(ctx context.Context) (*Status, error) {
 	}
 	st, err := h.Status(ctx)
 	if err == nil {
-		st.Trimmed, st.Dropped, st.Skipped = trimmed, dropped, reason(away)
+		st.Trimmed, st.Dropped, st.Skipped = swept.trimmed, swept.dropped, swept.skipped
 	}
 	return st, err
 }
@@ -175,7 +174,7 @@ func (h *Host) Down(ctx context.Context) (*Status, error) {
 func (h *Host) Status(ctx context.Context) (*Status, error) {
 	st := &Status{URL: h.url, Path: h.RegistryDir(), SizeMB: dirSizeMB(h.RegistryDir()), Tags: h.tags()}
 	var err error
-	if st.BuilderBoard, err = h.builder(); err != nil {
+	if st.BuilderBoards, err = h.builders(); err != nil {
 		return nil, err
 	}
 	st.Registry, st.Builder = h.state(ctx)
@@ -256,14 +255,6 @@ func (h *Host) tags() []Tag {
 	return tags
 }
 
-// requireUp fails with ErrDown unless the registry runs, and the builder of this machine too when no board builds.
-func (h *Host) requireUp(ctx context.Context, board string) error {
-	if registry, builder := h.state(ctx); registry != Running || (board == "" && builder != Running) {
-		return ErrDown
-	}
-	return nil
-}
-
 // state reads both containers without starting either; a status query never boots the builder.
 func (h *Host) state(ctx context.Context) (registry, builder string) {
 	out, _ := h.cmd.Run(ctx, "", nil, "docker", "ps", "-a", "--filter", "name=^"+RegistryName+"$", "--format", "{{.State}}")
@@ -285,14 +276,6 @@ func containerState(s string) string {
 	default:
 		return Stopped
 	}
-}
-
-// reason is the text of err, empty without one.
-func reason(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }
 
 // field returns the value after the last line starting with key.

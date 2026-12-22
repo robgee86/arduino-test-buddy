@@ -6,6 +6,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,18 +43,15 @@ func text(v any) string {
 		if r.Up() {
 			power = "up"
 		}
-		builder := r.Builder
-		if r.BuilderBoard != "" {
-			builder = "the board " + r.BuilderBoard
+		fmt.Fprintf(&sb, "arduino-test-buddy is %s  registry: %s  builder: %s\n", power, r.Registry, r.Builder)
+		if len(r.BuilderBoards) > 0 {
+			fmt.Fprintf(&sb, "builder boards: %s  (a push builds on %s unless --builder names another place)\n", strings.Join(r.BuilderBoards, ", "), r.BuilderBoards[0])
 		}
-		fmt.Fprintf(&sb, "arduino-test-buddy is %s  registry: %s  builder: %s\n", power, r.Registry, builder)
 		fmt.Fprintf(&sb, "registry data: %s  (%d MB)\n", r.Path, r.SizeMB)
-		if r.Cache != "" && r.BuilderBoard != "" {
-			fmt.Fprintf(&sb, "build cache of this machine, unused while the board builds: %s\n", r.Cache)
-		} else if r.Cache != "" {
-			fmt.Fprintf(&sb, "build cache: %s\n", r.Cache)
+		if r.Cache != "" {
+			fmt.Fprintf(&sb, "build cache of this machine: %s\n", r.Cache)
 		}
-		if r.Trimmed != "" && r.Trimmed != "0B" {
+		if r.Trimmed != "" {
 			fmt.Fprintf(&sb, "trimmed build cache no push used for 3 days: %s\n", r.Trimmed)
 		}
 		if r.Skipped != "" {
@@ -81,7 +79,12 @@ func text(v any) string {
 		writeSteps(&sb, r.Steps)
 		fmt.Fprintf(&sb, "images: %s\n", orNone(r.Images))
 		if r.Error != "" && len(r.Steps) > 0 {
-			fmt.Fprintf(&sb, "error: %s\n%s\n", r.Error, indent(r.Steps[len(r.Steps)-1].Output))
+			// The step that failed explains the error; a borrowed board is cleaned after it.
+			cause := r.Steps[len(r.Steps)-1]
+			if failed := slices.IndexFunc(r.Steps, func(s host.Step) bool { return !s.OK() }); failed >= 0 {
+				cause = r.Steps[failed]
+			}
+			fmt.Fprintf(&sb, "error: %s\n%s\n", r.Error, indent(cause.Output))
 		} else if r.Error != "" {
 			fmt.Fprintf(&sb, "error: %s\n", r.Error)
 		}
