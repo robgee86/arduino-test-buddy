@@ -50,6 +50,15 @@ sha256() {
   fi
 }
 
+# Unpacks a zip. A Windows shell may have no unzip, and the tar that Windows ships reads a zip.
+unpack_zip() {
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q "$1" -d "$2"
+  else
+    mkdir "$2" && "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "$1" -C "$2"
+  fi
+}
+
 # Downloads the archive of this version, checks it and places the program.
 # It runs in a subshell: a failure says why, leaves nothing behind and ends only the fetch.
 fetch() (
@@ -69,7 +78,7 @@ fetch() (
   want=$(awk -v name="$archive" '$2 == name { print $1 }' "$tmp/checksums.txt")
   [ -n "$want" ] && [ "$(sha256 "$tmp/$archive")" = "$want" ] || fail "$archive does not match its checksum"
   if [ "$os" = windows ]; then
-    unzip -q "$tmp/$archive" -d "$tmp/out" || fail "could not unpack $archive"
+    unpack_zip "$tmp/$archive" "$tmp/out" || fail "could not unpack $archive"
   else
     mkdir "$tmp/out" && tar -xzf "$tmp/$archive" -C "$tmp/out" || fail "could not unpack $archive"
   fi
