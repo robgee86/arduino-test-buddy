@@ -5,8 +5,10 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -40,11 +42,11 @@ func New() *cobra.Command {
 		SilenceErrors: true,
 	}
 	pf := root.PersistentFlags()
-	pf.StringVar(&opts.board, "board", os.Getenv("ARDUINO_BOARD"), "SSH alias or user@host of the board (env ARDUINO_BOARD)")
+	pf.StringVar(&opts.board, "board", os.Getenv("ARDUINO_BOARD"), "SSH alias or user@host of the board to test on (env ARDUINO_BOARD)")
 	pf.StringVar(&opts.tag, "tag", os.Getenv("ARDUINO_BOARD_TAG"), "tag of the session's dev images; empty runs the released stack (env ARDUINO_BOARD_TAG)")
 	pf.StringVar(&opts.registry, "registry", "", "registry prefix of the dev images; empty pulls from the host registry through a tunnel, "+board.LoadedRegistry+" for images loaded by hand")
 	pf.StringVar(&opts.format, "format", "text", "output format: text or json")
-	pf.DurationVar(&opts.wait, "wait", board.DefaultWait, "how long run and cleanup queue for their turn on a busy board")
+	pf.DurationVar(&opts.wait, "wait", board.DefaultWait, "how long run, cleanup and a push that builds on a board queue for their turn on a busy board")
 
 	root.AddCommand(
 		upCmd(opts), downCmd(opts), statusCmd(opts), pushCmd(opts), pruneCmd(opts), preflightCmd(opts), examplesCmd(opts), runCmd(opts), logsCmd(opts),
@@ -77,6 +79,7 @@ func (o *options) hostCmd(use, short string, op func(context.Context, *host.Host
 			if err != nil {
 				return err
 			}
+			h.Turn = board.BuilderTurn(o.wait)
 			res, err := op(cmd.Context(), h)
 			if err != nil {
 				return err
@@ -116,7 +119,7 @@ func preflightCmd(o *options) *cobra.Command {
 }
 
 func upCmd(o *options) *cobra.Command {
-	return o.hostCmd("up", "Power up: create or start the registry and the builder on this machine",
+	return o.hostCmd("up", "Power up: create or start the registry on this machine, and the builder unless a board is flagged as builder",
 		func(ctx context.Context, h *host.Host) (any, error) { return h.Up(ctx) })
 }
 
@@ -132,7 +135,7 @@ func statusCmd(o *options) *cobra.Command {
 
 func pushCmd(o *options) *cobra.Command {
 	req := host.PushRequest{}
-	cmd := o.hostCmd("push", "Build the wheel and the images of a checkout on this machine and push them to its registry",
+	cmd := o.hostCmd("push", "Build the wheel and the images of a checkout, on this machine or on a board, and push them to the registry of this machine",
 		func(ctx context.Context, h *host.Host) (any, error) {
 			req.Tag = o.tag
 			return h.Push(ctx, req)
@@ -141,6 +144,7 @@ func pushCmd(o *options) *cobra.Command {
 	f.StringVar(&req.Source, "source", "", "app-bricks-py checkout to build from; default the current folder when it is one, else the source set in ~/.config/arduino-test-buddy/config.yaml")
 	f.StringSliceVar(&req.Targets, "targets", nil, "names of the bake targets to build and push, default every container")
 	f.BoolVar(&req.SkipWheel, "skip-wheel", false, "reuse dist/ instead of rebuilding the wheel")
+	f.StringVar(&req.Builder, "builder", "", "where this push builds: "+host.Local+" for this machine, or the SSH alias or user@host of a board; default the first board flagged builder: true in boards.yaml, else this machine. A board that is not flagged builds from scratch and the push leaves nothing on it")
 	return cmd
 }
 
@@ -151,8 +155,8 @@ func pruneCmd(o *options) *cobra.Command {
 			req.Tag = o.tag
 			return h.Prune(ctx, req)
 		})
-	cmd.Flags().BoolVar(&req.Cache, "cache", false, "empty the tool's build cache")
-	cmd.Flags().BoolVar(&req.All, "all", false, "remove the registry, its folder and the builder with its cache")
+	cmd.Flags().BoolVar(&req.Cache, "cache", false, "empty the build cache of this machine and of the boards flagged as builder")
+	cmd.Flags().BoolVar(&req.All, "all", false, "remove the registry, its folder and the builder with its cache, and on the boards flagged as builder the images of every tag and the build cache")
 	return cmd
 }
 
@@ -279,11 +283,15 @@ func (o *options) printOutput(cmd *cobra.Command, out board.Output, err error) e
 
 func cleanupCmd(o *options) *cobra.Command {
 	req := board.CleanupRequest{}
+	var all bool
 	cmd := &cobra.Command{
 		Use:   "cleanup",
-		Short: "Remove the session's apps, containers, networks, images and assets, then list what remains",
+		Short: "Remove the session's apps, containers, networks, images and assets, then list what remains; --all is the emergency cleanup of the whole board",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if all {
+				return o.cleanupAll(cmd, req.DryRun)
+			}
 			b, err := o.target()
 			if err != nil {
 				return err
@@ -299,7 +307,48 @@ func cleanupCmd(o *options) *cobra.Command {
 	f.StringVar(&req.Brick, "brick", "", "brick whose example containers and networks are removed")
 	f.StringArrayVar(&req.Apps, "app", nil, "extra user app to destroy, named by its folder in ArduinoApps, repeatable")
 	f.BoolVar(&req.DryRun, "dry-run", false, "list the steps without running them")
+	f.BoolVar(&all, "all", false, "emergency cleanup of a board used only for tests: remove everything that can be built or downloaded again, whatever its session, the models included; asks for the board name on a terminal")
+	cmd.MarkFlagsMutuallyExclusive("all", "brick")
+	cmd.MarkFlagsMutuallyExclusive("all", "app")
 	return cmd
+}
+
+// cleanupAll prints the plan of the emergency cleanup and runs it only once a person at a terminal types the name of the board: no flag skips the question, so no script or agent can approve it.
+func (o *options) cleanupAll(cmd *cobra.Command, dryRun bool) error {
+	if !dryRun && !isTerminal(cmd.InOrStdin()) {
+		return errors.New("cleanup --all needs a person to approve it: run it from a terminal, or pass --dry-run to read its plan")
+	}
+	b, err := o.target()
+	if err != nil {
+		return err
+	}
+	plan, err := b.CleanupAll(cmd.Context(), true)
+	if err != nil {
+		return err
+	}
+	if err := o.print(cmd.OutOrStdout(), plan); err != nil || dryRun {
+		return err
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "Type the board name (%s) to remove all of this from it: ", o.board)
+	typed, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	if strings.TrimSpace(typed) != o.board {
+		return errors.New("not approved: nothing was removed")
+	}
+	res, err := b.CleanupAll(cmd.Context(), false)
+	if err != nil {
+		return err
+	}
+	return o.print(cmd.OutOrStdout(), res)
+}
+
+// isTerminal reports whether in is a terminal, where only a person can type.
+func isTerminal(in io.Reader) bool {
+	f, ok := in.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 func mcpCmd(o *options) *cobra.Command {

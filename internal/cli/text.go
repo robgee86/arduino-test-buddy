@@ -6,6 +6,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,12 +44,18 @@ func text(v any) string {
 			power = "up"
 		}
 		fmt.Fprintf(&sb, "arduino-test-buddy is %s  registry: %s  builder: %s\n", power, r.Registry, r.Builder)
+		if len(r.BuilderBoards) > 0 {
+			fmt.Fprintf(&sb, "builder boards: %s  (a push builds on %s unless --builder names another place)\n", strings.Join(r.BuilderBoards, ", "), r.BuilderBoards[0])
+		}
 		fmt.Fprintf(&sb, "registry data: %s  (%d MB)\n", r.Path, r.SizeMB)
 		if r.Cache != "" {
-			fmt.Fprintf(&sb, "build cache: %s\n", r.Cache)
+			fmt.Fprintf(&sb, "build cache of this machine: %s\n", r.Cache)
 		}
-		if r.Trimmed != "" && r.Trimmed != "0B" {
+		if r.Trimmed != "" {
 			fmt.Fprintf(&sb, "trimmed build cache no push used for 3 days: %s\n", r.Trimmed)
+		}
+		if r.Skipped != "" {
+			fmt.Fprintf(&sb, "cleanup skipped: %s\n", r.Skipped)
 		}
 		if len(r.Dropped) > 0 {
 			fmt.Fprintf(&sb, "dropped tags no push used for 3 days: %s\n", strings.Join(r.Dropped, ", "))
@@ -60,16 +67,24 @@ func text(v any) string {
 		for _, t := range r.Tags {
 			stale := ""
 			if t.Stale(now) {
-				stale = "  stale: dropped by the next up, down or full push"
+				stale = "  stale: dropped by the next up, down or push"
 			}
 			fmt.Fprintf(&sb, "tag %s  pushed %s (%s ago)  images: %d%s\n", t.Name, t.Pushed.Format("2006-01-02 15:04"), age(now.Sub(t.Pushed)), len(t.Images), stale)
 		}
 	case *host.PushResult:
 		fmt.Fprintf(&sb, "tag: %s  revision: %s\nsource: %s\n", r.Tag, r.Revision, r.Source)
+		if r.BuiltOn != "" {
+			fmt.Fprintf(&sb, "built on: %s  (waited %.0fs for the board)\n", r.BuiltOn, r.WaitedS)
+		}
 		writeSteps(&sb, r.Steps)
 		fmt.Fprintf(&sb, "images: %s\n", orNone(r.Images))
 		if r.Error != "" && len(r.Steps) > 0 {
-			fmt.Fprintf(&sb, "error: %s\n%s\n", r.Error, indent(r.Steps[len(r.Steps)-1].Output))
+			// The step that failed explains the error; a borrowed board is cleaned after it.
+			cause := r.Steps[len(r.Steps)-1]
+			if failed := slices.IndexFunc(r.Steps, func(s host.Step) bool { return !s.OK() }); failed >= 0 {
+				cause = r.Steps[failed]
+			}
+			fmt.Fprintf(&sb, "error: %s\n%s\n", r.Error, indent(cause.Output))
 		} else if r.Error != "" {
 			fmt.Fprintf(&sb, "error: %s\n", r.Error)
 		}
@@ -137,6 +152,22 @@ func text(v any) string {
 		}
 		for _, w := range r.Warnings {
 			fmt.Fprintf(&sb, "warning: %s\n", w)
+		}
+	case *board.CleanupAllReport:
+		for _, s := range r.Steps {
+			status := "planned"
+			if s.Output != nil {
+				status = fmt.Sprintf("exit %d", s.Output.ExitCode)
+			}
+			fmt.Fprintf(&sb, "%-7s %s\n        %s\n", status, s.Description, s.Command)
+		}
+		fmt.Fprintf(&sb, "free disk: %d MB", r.DiskFreeMB)
+		if r.FreedMB != 0 {
+			fmt.Fprintf(&sb, ", %d MB given back", r.FreedMB)
+		}
+		sb.WriteString("\nnot touched:\n")
+		for _, l := range r.Left {
+			fmt.Fprintf(&sb, "  %s\n", l)
 		}
 	default:
 		data, _ := json.MarshalIndent(v, "", "  ")

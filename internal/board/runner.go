@@ -150,7 +150,18 @@ func (s SSH) Lease(ctx context.Context, hostPort string, wait time.Duration) (*L
 	return nil, lastErr
 }
 
-// remoteForward is the tunnel of a turn: the board's loopback port leading to the read-only registry port on this machine. The explicit 127.0.0.1 keeps the listener off the board's network under any GatewayPorts setting of its sshd.
+// BuilderTurn takes turns on the board that builds the images, for the host side of a push: the turn comes with the board's end of a tunnel to hostPort on this machine, as for a run.
+func BuilderTurn(wait time.Duration) func(ctx context.Context, target, hostPort string) (int, float64, func(), error) {
+	return func(ctx context.Context, target, hostPort string) (int, float64, func(), error) {
+		lease, err := SSH{Target: target}.Lease(ctx, hostPort, wait)
+		if err != nil {
+			return 0, 0, nil, err
+		}
+		return lease.Port, lease.WaitedS, lease.Close, nil
+	}
+}
+
+// remoteForward is the tunnel of a turn: the board's loopback port leading to the port on this machine that serves the registry for that turn, for pulls only unless the board is building. The explicit 127.0.0.1 keeps the listener off the board's network under any GatewayPorts setting of its sshd.
 func remoteForward(port int, hostPort string) string {
 	return fmt.Sprintf("127.0.0.1:%d:127.0.0.1:%s", port, hostPort)
 }

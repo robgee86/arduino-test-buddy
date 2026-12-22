@@ -184,20 +184,20 @@ func register(s *mcp.Server, d Defaults) {
 		return nil, out, err
 	})
 
-	hostTool(s, "buddy_up", "On the developer machine: power up the tool, creating or starting the registry the boards pull from and the builder, and drop the build cache and the tags no push used for 3 days. Nothing runs in the background until this is called, and nothing restarts with Docker.", nil,
+	hostTool(s, d, "buddy_up", "On the developer machine: power up the tool, creating or starting the registry the boards pull from and the builder, and drop the build cache and the tags no push used for 3 days. When boards are flagged as builder in the boards file, only the registry starts and the cleanup covers each of them; if one does not answer, it keeps its cache, no tag is dropped and the result says so in cleanup_skipped. Nothing runs in the background until this is called, and nothing restarts with Docker.", nil,
 		func(ctx context.Context, h *host.Host, _ hostIn) (*host.Status, error) { return h.Up(ctx) })
-	hostTool(s, "buddy_down", "On the developer machine: power down the tool once running pushes and board runs end, drop the build cache and the tags no push used for 3 days, then stop the registry and the builder. The rest of their data stays for the next buddy_up. Other sessions using the tool then get an error asking for buddy_up.", nil,
+	hostTool(s, d, "buddy_down", "On the developer machine: power down the tool once running pushes and board runs end, drop the build cache and the tags no push used for 3 days, on the boards flagged as builder too, then stop the registry and the builder. The rest of their data stays for the next buddy_up. Other sessions using the tool then get an error asking for buddy_up.", nil,
 		func(ctx context.Context, h *host.Host, _ hostIn) (*host.Status, error) { return h.Down(ctx) })
-	hostTool(s, "buddy_status", "On the developer machine: whether the registry and the builder run, the folder holding the registry data with its size, the build cache size, and every tag with its images and last push time, oldest first; a tag not pushed for 3 days is dropped by the next buddy_up, buddy_down or full buddy_push, and a board run does not count as a push. Works while the tool is down and starts nothing.", readOnly,
+	hostTool(s, d, "buddy_status", "On the developer machine: whether the registry and the builder of this machine run, the boards flagged as builder, the first of which builds unless a push says otherwise, the folder holding the registry data with its size, the build cache size of this machine, and every tag with its images and last push time, oldest first; a tag not pushed for 3 days is dropped by the next buddy_up, buddy_down or buddy_push, from the boards flagged as builder too, and a board run does not count as a push. Works while the tool is down and starts nothing.", readOnly,
 		func(ctx context.Context, h *host.Host, _ hostIn) (*host.Status, error) { return h.Status(ctx) })
-	hostTool(s, "buddy_push", "On the developer machine, with the tool up: build the wheel and every container image of an app-bricks-py checkout and push them into the local registry, which every board pulls from during board_run. Returns the tag to pass to the board tools, the git revision stamped into the images and per-step timings. The first push of a machine builds everything, minutes and several GB of cache; later pushes rebuild only what changed. A full push also drops the build cache and the tags no push used for 3 days.", nil,
+	hostTool(s, d, "buddy_push", "On the developer machine, with the tool up: build the wheel and every container image of an app-bricks-py checkout and push them into the local registry, which every board pulls from during board_run. Where it builds: on the first board flagged with builder: true in ~/.config/arduino-test-buddy/boards.yaml, else on this machine. Leave builder out unless the user asks for a place: it is their choice, never yours. On a board the images are built during a turn on it and pushed from its Docker, which keeps them when the board is flagged, so a run there transfers nothing; the result names it as built_on. Returns the tag to pass to the board tools, the git revision stamped into the images and per-step timings. The first push of a builder builds everything, minutes and several GB of cache; later pushes rebuild only what changed. Every push also drops the build cache and the tags no push used for 3 days.", nil,
 		func(ctx context.Context, h *host.Host, in host.PushRequest) (*host.PushResult, error) {
 			if in.Tag == "" {
 				in.Tag = d.Tag
 			}
 			return h.Push(ctx, in)
 		})
-	hostTool(s, "buddy_prune", "On the developer machine, after running pushes and runs end: delete one tag's images from the registry and free the layers no other tag uses, empty the tool's build cache, or remove everything the tool created there. A tag or the cache needs the tool up. Touches nothing outside the tool's registry, folder and builder.", destructive,
+	hostTool(s, d, "buddy_prune", "On the developer machine, after running pushes and runs end: delete one tag's images from the registry, and from the Docker of the boards flagged as builder, and free the layers no other tag uses, empty the build cache of this machine and of those boards, or remove everything the tool created here and, on those boards, the images of every tag and the build cache. A tag or the cache needs the tool up. Touches nothing outside the tool's registry, folder and builder, and on the boards flagged as builder their build cache and the pruned tag's images; nothing is pruned while one of them cannot be reached.", destructive,
 		func(ctx context.Context, h *host.Host, in host.PruneRequest) (*host.PruneResult, error) {
 			return h.Prune(ctx, in)
 		})
@@ -289,13 +289,18 @@ func register(s *mcp.Server, d Defaults) {
 }
 
 // hostTool registers an operation of the developer machine; it needs no board.
-func hostTool[In, Out any](s *mcp.Server, name, description string, annotations *mcp.ToolAnnotations, op func(context.Context, *host.Host, In) (*Out, error)) {
+func hostTool[In, Out any](s *mcp.Server, d Defaults, name, description string, annotations *mcp.ToolAnnotations, op func(context.Context, *host.Host, In) (*Out, error)) {
+	wait := d.Wait
+	if wait <= 0 {
+		wait = board.DefaultWait
+	}
 	mcp.AddTool(s, &mcp.Tool{Name: name, Description: description, Annotations: annotations},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, *Out, error) {
 			h, err := host.New()
 			if err != nil {
 				return nil, nil, err
 			}
+			h.Turn = board.BuilderTurn(wait)
 			out, err := op(ctx, h, in)
 			return nil, out, err
 		})

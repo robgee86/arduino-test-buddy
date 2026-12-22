@@ -61,7 +61,7 @@ func (b *Board) Preflight(ctx context.Context) (*Preflight, error) {
 	script := sectioned(map[string]string{
 		"hostname":   "hostname",
 		"cli":        "arduino-app-cli version",
-		"disk":       "df -k / | tail -1",
+		"disk":       diskFree,
 		"kernel":     "uname -r",
 		"apps":       appCLI(Dev{}, "app", "list", "--format", "json"),
 		"appdirs":    shell.Join("ls", "-1", AppsDir),
