@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.0](https://github.com/robgee86/arduino-test-buddy/compare/v0.7.1...v0.8.0) (2026-12-22)
+
+
+### Features
+
+* **push:** build the images on a builder board and keep its disk in check ([#27](https://github.com/robgee86/arduino-test-buddy/issues/27)) ([5f3309e](https://github.com/robgee86/arduino-test-buddy/commit/5f3309e9e9da3bdae5483b0254788a44117487bc))
+* **skill:** keep the results of the board tools small ([#24](https://github.com/robgee86/arduino-test-buddy/issues/24)) ([dfb4d87](https://github.com/robgee86/arduino-test-buddy/commit/dfb4d87478eb15fd15d9c9f500652fe9df269e3d))
+
+
+### Bug Fixes
+
+* **launcher:** unpack the Windows archive with the system tar when unzip is missing ([#25](https://github.com/robgee86/arduino-test-buddy/issues/25)) ([b866a9e](https://github.com/robgee86/arduino-test-buddy/commit/b866a9e562145bc97c467c9d4135419d7e3a542c))
+
 ## [0.7.1](https://github.com/robgee86/arduino-test-buddy/compare/v0.7.0...v0.7.1) (2026-11-23)
 
 
