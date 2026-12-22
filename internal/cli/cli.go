@@ -5,8 +5,10 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -280,11 +282,15 @@ func (o *options) printOutput(cmd *cobra.Command, out board.Output, err error) e
 
 func cleanupCmd(o *options) *cobra.Command {
 	req := board.CleanupRequest{}
+	var all bool
 	cmd := &cobra.Command{
 		Use:   "cleanup",
-		Short: "Remove the session's apps, containers, networks, images and assets, then list what remains",
+		Short: "Remove the session's apps, containers, networks, images and assets, then list what remains; --all is the emergency cleanup of the whole board",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if all {
+				return o.cleanupAll(cmd, req.DryRun)
+			}
 			b, err := o.target()
 			if err != nil {
 				return err
@@ -300,7 +306,48 @@ func cleanupCmd(o *options) *cobra.Command {
 	f.StringVar(&req.Brick, "brick", "", "brick whose example containers and networks are removed")
 	f.StringArrayVar(&req.Apps, "app", nil, "extra user app to destroy, named by its folder in ArduinoApps, repeatable")
 	f.BoolVar(&req.DryRun, "dry-run", false, "list the steps without running them")
+	f.BoolVar(&all, "all", false, "emergency cleanup of a board used only for tests: remove everything that can be built or downloaded again, whatever its session, the models included; asks for the board name on a terminal")
+	cmd.MarkFlagsMutuallyExclusive("all", "brick")
+	cmd.MarkFlagsMutuallyExclusive("all", "app")
 	return cmd
+}
+
+// cleanupAll prints the plan of the emergency cleanup and runs it only once a person at a terminal types the name of the board: no flag skips the question, so no script or agent can approve it.
+func (o *options) cleanupAll(cmd *cobra.Command, dryRun bool) error {
+	if !dryRun && !isTerminal(cmd.InOrStdin()) {
+		return errors.New("cleanup --all needs a person to approve it: run it from a terminal, or pass --dry-run to read its plan")
+	}
+	b, err := o.target()
+	if err != nil {
+		return err
+	}
+	plan, err := b.CleanupAll(cmd.Context(), true)
+	if err != nil {
+		return err
+	}
+	if err := o.print(cmd.OutOrStdout(), plan); err != nil || dryRun {
+		return err
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "Type the board name (%s) to remove all of this from it: ", o.board)
+	typed, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	if strings.TrimSpace(typed) != o.board {
+		return errors.New("not approved: nothing was removed")
+	}
+	res, err := b.CleanupAll(cmd.Context(), false)
+	if err != nil {
+		return err
+	}
+	return o.print(cmd.OutOrStdout(), res)
+}
+
+// isTerminal reports whether in is a terminal, where only a person can type.
+func isTerminal(in io.Reader) bool {
+	f, ok := in.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 func mcpCmd(o *options) *cobra.Command {

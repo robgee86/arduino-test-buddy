@@ -13,7 +13,7 @@ One contract: **every artifact of the session is `bt-`-named or otherwise unambi
 
 - **Single arduino-app-cli instance.** Two concurrent instances can corrupt the board. The tool locks its own calls; do not start the CLI any other way while a session runs.
 - **Cleanup only after all planned tests are green.** On a failure leave the board as it is, report, and ask before cleaning.
-- **Watch disk usage.** Compare the preflight's free space with the board descriptor's `storage.min_free_for_testing` plus what the session will push or pull. If short, stop and ask.
+- **Watch disk usage.** Compare the preflight's free space with the board descriptor's `storage.min_free_for_testing` plus what the session will push or pull. If short, stop and ask. When the session's own cleanup cannot free enough, the emergency cleanup `arduino-test-buddy --board <board> cleanup --all` removes everything the board can download or build again, the models included: only the user can run it, from a terminal. Show them its plan with `--dry-run` and never try to approve it yourself.
 - **Boards are shared and stateful.** No system-level changes without asking: packages, services, boot config, `~/.profile`, udev rules. Disposable `bt-*` data under CLI-owned paths is fine and is removed at cleanup.
 - **Examples with a sketch flash the MCU.** The tool refuses them unless told otherwise; ask the user first.
 

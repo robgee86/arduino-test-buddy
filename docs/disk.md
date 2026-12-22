@@ -32,6 +32,8 @@ The images the board built stay in its Docker under the tag, so its runs transfe
 
 The board stores only the images its apps pulled: the dev images under the session tag, and the images an app pulls by itself, such as the database a brick runs. Each `run` compares the board's images before and after the start and records the new ones for the session; sessions take turns, so a new image is one this app asked for. `cleanup` removes the dev images and the recorded ones with the session's apps, containers, networks and assets folder, and never an image the board held before. Nothing of the registry ever lives on a board, and nothing of the builder unless the board is flagged as one.
 
+When a board used only for tests runs out of disk anyway, `cleanup --all` is the emergency cleanup: it removes everything the board can build or download again, the models included, and only a person at a terminal can approve it. See [operations](operations.md#emergency-cleanup).
+
 ## Concurrency
 
 Pushes share a lock on the cache folder; pruning takes it alone and waits for running pushes to end. The lock is a kernel file lock, released when the process exits for any reason, so it can't go stale.

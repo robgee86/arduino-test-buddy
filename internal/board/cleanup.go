@@ -131,11 +131,17 @@ func (b *Board) appSteps(req CleanupRequest, state Remaining) []Step {
 		}
 	}
 	for _, a := range sorted(apps) {
-		steps = append(steps,
-			step("destroy app "+a, appCLI(Dev{}, "app", "destroy", appRef(a))),
-			step("remove app folder "+a, shell.Join("rm", "-rf", AppsDir+"/"+a)))
+		steps = append(steps, destroySteps(a)...)
 	}
 	return steps
+}
+
+// destroySteps destroys one user app through the App CLI, then removes its folder.
+func destroySteps(app string) []Step {
+	return []Step{
+		step("destroy app "+app, appCLI(Dev{}, "app", "destroy", appRef(app))),
+		step("remove app folder "+app, shell.Join("rm", "-rf", AppsDir+"/"+app)),
+	}
 }
 
 // dockerSteps removes what the App CLI leaves behind, scoped by construction to the session's names, tag and record of pulled images; an example another session kept running stays.
@@ -173,6 +179,9 @@ func (b *Board) dockerSteps(req CleanupRequest, state Remaining) []Step {
 	return steps
 }
 
+// packagedAssets lists the assets folders the installed release ships: never a session's, whatever its tag.
+const packagedAssets = "dpkg -L arduino-app-cli 2>/dev/null | grep -o '^" + AssetsDir + "/[^/]*' | sort -u | xargs -rn1 basename"
+
 func step(description, command string) Step {
 	return Step{Description: description, Command: command}
 }
@@ -186,8 +195,7 @@ func (b *Board) inventory(ctx context.Context, brick string) (Remaining, error) 
 		"images":     "docker images --format '{{.Repository}}:{{.Tag}}'",
 		"assets":     shell.Join("ls", "-1", AssetsDir),
 		"pulled":     shell.Join("cat", b.pulledFile()),
-		// The assets folders the installed release ships: never a session's, whatever its tag
-		"packaged": "dpkg -L arduino-app-cli 2>/dev/null | grep -o '^" + AssetsDir + "/[^/]*' | sort -u | xargs -rn1 basename",
+		"packaged":   packagedAssets,
 	}
 	order := []string{"apps", "containers", "networks", "images", "assets", "pulled", "packaged"}
 	if brick != "" {

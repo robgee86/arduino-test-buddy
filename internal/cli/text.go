@@ -150,6 +150,22 @@ func text(v any) string {
 		for _, w := range r.Warnings {
 			fmt.Fprintf(&sb, "warning: %s\n", w)
 		}
+	case *board.CleanupAllReport:
+		for _, s := range r.Steps {
+			status := "planned"
+			if s.Output != nil {
+				status = fmt.Sprintf("exit %d", s.Output.ExitCode)
+			}
+			fmt.Fprintf(&sb, "%-7s %s\n        %s\n", status, s.Description, s.Command)
+		}
+		fmt.Fprintf(&sb, "free disk: %d MB", r.DiskFreeMB)
+		if r.FreedMB != 0 {
+			fmt.Fprintf(&sb, ", %d MB given back", r.FreedMB)
+		}
+		sb.WriteString("\nnot touched:\n")
+		for _, l := range r.Left {
+			fmt.Fprintf(&sb, "  %s\n", l)
+		}
 	default:
 		data, _ := json.MarshalIndent(v, "", "  ")
 		sb.Write(data)
