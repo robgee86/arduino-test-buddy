@@ -41,6 +41,11 @@ func (h *Host) Prune(ctx context.Context, req PruneRequest) (*PruneResult, error
 	if err != nil {
 		return nil, err
 	}
+	// Whatever is pruned also leaves the builder board, so nothing goes while it is away.
+	if err := h.reach(ctx, board); err != nil {
+		exclusive.release()
+		return nil, err
+	}
 
 	res := &PruneResult{Steps: []Step{}, Path: h.RegistryDir()}
 	before := dirSizeMB(h.RegistryDir())
@@ -52,12 +57,8 @@ func (h *Host) Prune(ctx context.Context, req PruneRequest) (*PruneResult, error
 		}
 	}
 	if req.All {
-		steps, err := h.removeAll(ctx, board)
+		res.Steps = append(res.Steps, h.removeAll(ctx, board)...)
 		exclusive.release()
-		if err != nil {
-			return nil, err
-		}
-		res.Steps = append(res.Steps, steps...)
 		// The lock file lives in the folder, so the folder goes last, once the lock is released.
 		folder := Step{Name: "remove " + h.Dir}
 		if err := os.RemoveAll(h.Dir); err != nil {
@@ -92,36 +93,49 @@ func (h *Host) pruneTag(ctx context.Context, board, tag string) ([]Step, error) 
 	return h.dropTags(ctx, board, refs)
 }
 
-// errBoardAway is why a tag stays: the builder board holding its images did not answer.
+// errBoardAway is why a cleanup removes nothing: the builder board, which holds the images of the tags and the build cache, did not answer.
 var errBoardAway = errors.New("the builder board cannot be reached")
 
 // boardReach bounds the wait for a builder board that may be off.
 const boardReach = 30 * time.Second
 
-// dropTags deletes each repository:tag, from the builder board first when one builds, then from the registry, so a tag gives its disk back by the same rules wherever it was built. With the board away it deletes nothing: the registry keeps the tags as the record of what the board still holds, for the next attempt.
+// reach fails with errBoardAway unless the Docker of the builder board answers within boardReach; with no builder board there is nothing to reach.
+func (h *Host) reach(ctx context.Context, board string) error {
+	if board == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, boardReach)
+	defer cancel()
+	step, _ := h.step(ctx, "reach "+board, "", boardEngine(board), "docker", "version", "--format", "{{.Server.Version}}")
+	if step.OK() {
+		return nil
+	}
+	why := tail(step.Output, 1)
+	if why == "" {
+		why = fmt.Sprintf("no answer within %s", boardReach)
+	}
+	return fmt.Errorf("%w, so %s keeps its build cache and its images, and the registry its tags: %s", errBoardAway, board, why)
+}
+
+// dropTags deletes each repository:tag, from the builder board first when one builds, then from the registry, so a tag gives its disk back by the same rules wherever it was built. The caller reached the board.
 func (h *Host) dropTags(ctx context.Context, board string, refs []string) ([]Step, error) {
 	var steps []Step
 	if board != "" {
-		var err error
-		if steps, err = h.dropOnBoard(ctx, board, refs); err != nil {
-			return nil, err
-		}
+		steps = h.dropOnBoard(ctx, board, refs)
 	}
 	deleted, err := h.deleteTags(ctx, refs)
 	return append(steps, deleted...), err
 }
 
 // dropOnBoard removes each repository:tag from the Docker of the builder board, under every tunnel port a push or a run named it after. Docker refuses an image a container still uses: that one stays until cleanup removes it with its app.
-func (h *Host) dropOnBoard(ctx context.Context, board string, refs []string) ([]Step, error) {
+func (h *Host) dropOnBoard(ctx context.Context, board string, refs []string) []Step {
 	if len(refs) == 0 {
-		return nil, nil
+		return nil
 	}
 	engine := boardEngine(board)
-	reach, cancel := context.WithTimeout(ctx, boardReach)
-	defer cancel()
-	list, out := h.step(reach, "list the images on "+board, "", engine, "docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}")
+	list, out := h.step(ctx, "list the images on "+board, "", engine, "docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}")
 	if !list.OK() {
-		return nil, fmt.Errorf("%w: %s keeps its images and the registry their tags: %s", errBoardAway, board, strings.TrimSpace(list.Output))
+		return []Step{list}
 	}
 	var images []string
 	for _, image := range strings.Fields(out) {
@@ -130,10 +144,10 @@ func (h *Host) dropOnBoard(ctx context.Context, board string, refs []string) ([]
 		}
 	}
 	if len(images) == 0 {
-		return nil, nil
+		return nil
 	}
 	step, _ := h.step(ctx, "remove the images of the dropped tags on "+board, "", engine, "docker", append([]string{"image", "rm"}, images...)...)
-	return []Step{step}, nil
+	return []Step{step}
 }
 
 // deleteTags deletes each repository:tag, then collects the layers nothing references any more.
@@ -164,19 +178,15 @@ func (h *Host) emptyCache(ctx context.Context, board string) Step {
 	return step
 }
 
-// removeAll removes from the builder board the images of every tag and its cache, then the registry container and the builder; Prune removes the folder after releasing its lock. With the board away it removes nothing: the folder is the only record of the tags the board holds.
-func (h *Host) removeAll(ctx context.Context, board string) ([]Step, error) {
+// removeAll removes from the builder board the images of every tag and its cache, then the registry container and the builder; Prune removes the folder after releasing its lock. The caller reached the board.
+func (h *Host) removeAll(ctx context.Context, board string) []Step {
 	var steps []Step
 	if board != "" {
 		var refs []string
 		for _, t := range h.tags() {
 			refs = append(refs, t.refs()...)
 		}
-		var err error
-		if steps, err = h.dropOnBoard(ctx, board, refs); err != nil {
-			return nil, err
-		}
-		steps = append(steps, h.emptyCache(ctx, board))
+		steps = append(h.dropOnBoard(ctx, board, refs), h.emptyCache(ctx, board))
 	}
 	container, _ := h.step(ctx, "remove registry container", "", nil, "docker", "rm", "-f", RegistryName)
 	steps = append(steps, container)
@@ -184,5 +194,5 @@ func (h *Host) removeAll(ctx context.Context, board string) ([]Step, error) {
 		builder, _ := h.step(ctx, "remove builder and its cache", "", nil, "docker", "buildx", "rm", BuilderName)
 		steps = append(steps, builder)
 	}
-	return steps, nil
+	return steps
 }

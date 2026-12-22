@@ -44,9 +44,9 @@ type Status struct {
 	Trimmed string `json:"cache_trimmed,omitempty"`
 	// Dropped are the tags up or down deleted because no push touched them for 3 days.
 	Dropped []string `json:"tags_dropped,omitempty"`
-	// Kept is why up or down left the stale tags in place: the builder board holding their images did not answer.
-	Kept string `json:"stale_tags_kept,omitempty"`
-	Tags []Tag  `json:"tags"`
+	// Skipped is why up or down cleaned nothing: the builder board, which holds the cache and the images of the tags, did not answer.
+	Skipped string `json:"cleanup_skipped,omitempty"`
+	Tags    []Tag  `json:"tags"`
 }
 
 // Tag is one tag of the registry, oldest push first, so a forgotten branch stands out.
@@ -65,7 +65,7 @@ func (t Tag) refs() []string {
 	return refs
 }
 
-// Stale reports whether no push touched the tag for longer than the tool keeps it: the next up, down or full push drops it.
+// Stale reports whether no push touched the tag for longer than the tool keeps it: the next up, down or push drops it.
 func (t Tag) Stale(now time.Time) bool { return now.Sub(t.Pushed) > keep }
 
 // Up reports whether a push can run: the registry runs, and so does the builder of this machine unless a board builds.
@@ -73,7 +73,7 @@ func (s *Status) Up() bool {
 	return s.Registry == Running && (s.BuilderBoard != "" || s.Builder == Running)
 }
 
-// Up creates or starts the registry and, unless a board builds, the builder, then drops the cache and the tags no push used for 3 days. Neither restarts with Docker, so nothing runs until the next up. It reaches the builder board only to remove a stale tag from it, and keeps the tag when the board is off.
+// Up creates or starts the registry and, unless a board builds, the builder, then drops the cache and the tags no push used for 3 days. Neither restarts with Docker, so nothing runs until the next up. With a builder board the cache and the images of the tags are there: when it does not answer, up cleans nothing and says so.
 func (h *Host) Up(ctx context.Context) (*Status, error) {
 	board, err := h.builder()
 	if err != nil {
@@ -123,19 +123,15 @@ func (h *Host) Up(ctx context.Context) (*Status, error) {
 	if err := h.waitReady(ctx); err != nil {
 		return nil, err
 	}
-	// The cache of a builder board is trimmed by the pushes that use it.
-	steps, dropped, kept := h.pruneUnused(ctx, board, board == "")
+	steps, dropped, away := h.pruneUnused(ctx, board)
 	st, err := h.Status(ctx)
 	if err == nil {
-		st.Dropped, st.Kept = dropped, reason(kept)
-		if board == "" {
-			st.Trimmed = field(steps[0].Output, "Total:")
-		}
+		st.Trimmed, st.Dropped, st.Skipped = field(steps[0].Output, "Total:"), dropped, reason(away)
 	}
 	return st, err
 }
 
-// Down waits for running pushes, runs and prunes to end, drops the cache and the tags no push used for 3 days, then stops both containers; the rest of their data stays for the next up.
+// Down waits for running pushes, runs and prunes to end, drops the cache and the tags no push used for 3 days, then stops both containers; the rest of their data stays for the next up; with the builder board away it cleans nothing and says so.
 func (h *Host) Down(ctx context.Context) (*Status, error) {
 	board, err := h.builder()
 	if err != nil {
@@ -147,15 +143,18 @@ func (h *Host) Down(ctx context.Context) (*Status, error) {
 	}
 	defer exclusive.release()
 	registry, builder := h.state(ctx)
+	// The end of a working session is a cleanup point too, so a cache or a tag nobody pushes to again doesn't stay forever.
+	away := h.reach(ctx, board)
 	trimmed := ""
-	if builder == Running {
-		// The end of a working session is a cleanup point too, so a cache or a tag nobody pushes to again doesn't stay forever.
-		trimmed = field(h.trimCache(ctx, "").Output, "Total:")
+	// The builder of this machine is trimmed only while it runs: buildx would boot a stopped one.
+	if away == nil && (board != "" || builder == Running) {
+		trimmed = field(h.trimCache(ctx, board).Output, "Total:")
 	}
 	var dropped []string
-	var kept error
 	if registry == Running {
-		dropped, _, kept = h.dropStaleTags(ctx, board)
+		if away == nil {
+			dropped, _ = h.dropStaleTags(ctx, board)
+		}
 		if err := h.do(ctx, "stop the registry", "docker", "stop", RegistryName); err != nil {
 			return nil, err
 		}
@@ -167,7 +166,7 @@ func (h *Host) Down(ctx context.Context) (*Status, error) {
 	}
 	st, err := h.Status(ctx)
 	if err == nil {
-		st.Trimmed, st.Dropped, st.Kept = trimmed, dropped, reason(kept)
+		st.Trimmed, st.Dropped, st.Skipped = trimmed, dropped, reason(away)
 	}
 	return st, err
 }

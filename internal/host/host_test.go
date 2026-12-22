@@ -241,7 +241,7 @@ func TestSlug(t *testing.T) {
 	}
 }
 
-func TestFullPushBuildsWithTheToolBuilderAndDropsStaleCache(t *testing.T) {
+func TestPushBuildsWithTheToolBuilderAndDropsStaleCache(t *testing.T) {
 	h, cmd, _ := newHost(t, map[string][]string{"app-bricks/python-apps-base": {"feature-x", "other"}})
 	res, err := h.Push(context.Background(), PushRequest{Source: checkout(t, "feature/x")})
 	if err != nil {
@@ -255,7 +255,7 @@ func TestFullPushBuildsWithTheToolBuilderAndDropsStaleCache(t *testing.T) {
 		t.Errorf("the repository task must build on the tool's builder and push:\n%s", strings.Join(cmd.commands, "\n"))
 	}
 	if !cmd.ran("docker buildx prune --builder arduino-test-buddy --force --filter until=72h") {
-		t.Error("a full push must drop the cache no push used for 3 days, and keep what parallel branches still use")
+		t.Error("a push must drop the cache no push used for 3 days, and keep what parallel branches still use")
 	}
 	if cmd.ran("buildx create") {
 		t.Error("an existing builder must be reused")
@@ -274,17 +274,18 @@ func TestPushDatesTheTagEvenWhenNothingChanged(t *testing.T) {
 	}
 }
 
-func TestNarrowedPushKeepsTheCache(t *testing.T) {
-	h, cmd, _ := newHost(t, map[string][]string{"app-bricks/tps": {"main"}})
+func TestPushOfSelectedTargetsBuildsOnlyThoseAndCleansLikeAnyPush(t *testing.T) {
+	h, cmd, reg := newHost(t, map[string][]string{"app-bricks/tps": {"main", "forgotten"}})
+	pushedAgo(t, h, "app-bricks/tps", "forgotten", 30*24*time.Hour)
 	res, err := h.Push(context.Background(), PushRequest{Source: checkout(t, "main"), Targets: []string{"tps"}, SkipWheel: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Error != "" || !cmd.ran("task build:containers PUSH=1 -- tps") {
-		t.Fatalf("unexpected result: %+v\n%s", res, strings.Join(cmd.commands, "\n"))
+	if res.Error != "" || !cmd.ran("task build:containers PUSH=1 -- tps") || cmd.ran("build:bricks") {
+		t.Fatalf("only the targets must build, with the wheel as it is: %+v\n%s", res, strings.Join(cmd.commands, "\n"))
 	}
-	if cmd.ran("buildx prune") || cmd.ran("build:bricks") {
-		t.Error("a narrowed push must neither prune the cache nor rebuild a skipped wheel")
+	if !cmd.ran("docker buildx prune --builder arduino-test-buddy --force --filter until=72h") || !slices.Equal(reg.deleted, []string{"app-bricks/tps:forgotten"}) {
+		t.Errorf("every push drops the cache and the tags no push used for 3 days: %v\n%s", reg.deleted, strings.Join(cmd.commands, "\n"))
 	}
 }
 
@@ -461,7 +462,7 @@ func TestDownDropsStaleTagsBeforeItStopsTheRegistry(t *testing.T) {
 	}
 }
 
-func TestFullPushDropsStaleTagsButNeverTheOneItPushed(t *testing.T) {
+func TestPushDropsStaleTagsButNeverTheOneItPushed(t *testing.T) {
 	h, _, reg := newHost(t, map[string][]string{"app-bricks/python-apps-base": {"feature-x", "forgotten"}})
 	// The registry rewrites a tag file only when its content changes: an unchanged rebuild leaves it old
 	pushedAgo(t, h, "app-bricks/python-apps-base", "feature-x", 30*24*time.Hour)
@@ -472,17 +473,6 @@ func TestFullPushDropsStaleTagsButNeverTheOneItPushed(t *testing.T) {
 	}
 	if !slices.Equal(reg.deleted, []string{"app-bricks/python-apps-base:forgotten"}) {
 		t.Errorf("only the forgotten tag may go: %v", reg.deleted)
-	}
-}
-
-func TestNarrowedPushKeepsStaleTags(t *testing.T) {
-	h, _, reg := newHost(t, map[string][]string{"app-bricks/tps": {"main", "forgotten"}})
-	pushedAgo(t, h, "app-bricks/tps", "forgotten", 30*24*time.Hour)
-	if _, err := h.Push(context.Background(), PushRequest{Source: checkout(t, "main"), Targets: []string{"tps"}, SkipWheel: true}); err != nil {
-		t.Fatal(err)
-	}
-	if len(reg.deleted) != 0 {
-		t.Errorf("a narrowed push prunes nothing: %v", reg.deleted)
 	}
 }
 
@@ -552,7 +542,7 @@ func TestPruneWaitsForRunningPushesAndAPushSkipsPruningDuringOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	pushedAgo(t, h, "app-bricks/tps", "forgotten", 30*24*time.Hour)
-	steps, dropped, _ := h.pruneUnused(context.Background(), "", true)
+	steps, dropped, _ := h.pruneUnused(context.Background(), "")
 	if len(steps) != 1 || !strings.Contains(steps[0].Name, "skipped") || len(dropped) != 0 || len(reg.deleted) != 0 || cmd.ran("buildx prune") {
 		t.Errorf("pruning during another push must be skipped, cache and tags alike: %+v %v %v", steps, dropped, reg.deleted)
 	}

@@ -56,8 +56,8 @@ func text(v any) string {
 		if r.Trimmed != "" && r.Trimmed != "0B" {
 			fmt.Fprintf(&sb, "trimmed build cache no push used for 3 days: %s\n", r.Trimmed)
 		}
-		if r.Kept != "" {
-			fmt.Fprintf(&sb, "stale tags kept: %s\n", r.Kept)
+		if r.Skipped != "" {
+			fmt.Fprintf(&sb, "cleanup skipped: %s\n", r.Skipped)
 		}
 		if len(r.Dropped) > 0 {
 			fmt.Fprintf(&sb, "dropped tags no push used for 3 days: %s\n", strings.Join(r.Dropped, ", "))
@@ -69,7 +69,7 @@ func text(v any) string {
 		for _, t := range r.Tags {
 			stale := ""
 			if t.Stale(now) {
-				stale = "  stale: dropped by the next up, down or full push"
+				stale = "  stale: dropped by the next up, down or push"
 			}
 			fmt.Fprintf(&sb, "tag %s  pushed %s (%s ago)  images: %d%s\n", t.Name, t.Pushed.Format("2006-01-02 15:04"), age(now.Sub(t.Pushed)), len(t.Images), stale)
 		}

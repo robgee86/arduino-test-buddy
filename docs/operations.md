@@ -14,7 +14,7 @@ The operations split by where they run. `up`, `down`, `status`, `push` and `prun
 
 Builds on the developer machine from an `app-bricks-py` checkout, picked in this order: the one given with `--source`; the current folder, when it is a checkout; the one set as `source` in `~/.config/arduino-test-buddy/config.yaml`. The current folder comes before the config file so a session inside a worktree builds that worktree, and the config file serves the sessions started anywhere else. The result names the checkout that was built. The build goes through the repository's own `task build:bricks` and `task build:containers PUSH=1`, on the tool's dedicated builder, which pushes straight into the registry. Nothing lands in Docker's own image store on the developer machine. Whether the checkout is a worktree is the caller's choice; the tool never creates one.
 
-By default every container is built and pushed, so nothing a brick's compose files name can be missing on any board, and at the end the build cache and the tags no push used for 3 days are dropped. `--targets` narrows the build and skips the pruning. Unchanged layers come from the cache, so a Python-only change rebuilds the wheel layer and little else.
+By default every container is built and pushed, so nothing a brick's compose files name can be missing on any board, and at the end the build cache and the tags no push used for 3 days are dropped. `--targets` narrows the build, and the push ends the same way. Unchanged layers come from the cache, so a Python-only change rebuilds the wheel layer and little else.
 
 The result lists every image the registry holds under the tag after the push, so a narrowed push also shows what an earlier full push of the tag left. Every image carries the commit it was built from in its `org.opencontainers.image.revision` label, with a `-dirty` suffix for an unclean tree. The tag defaults to the branch name made safe for an image tag; a detached HEAD uses `bt-<worktree folder>`, so parallel worktrees at the same commit never share a tag.
 
@@ -37,9 +37,9 @@ The wheel is still built on the developer machine. The push then takes the sessi
 - **The builder board can push, never delete.** For the length of the push, its end of the tunnel accepts uploads; deletes are refused. A board that only runs apps reaches the registry for pulls only.
 - **One copy of the tag stays on the builder board.** Each push names its images after a fresh tunnel port, then drops the copies of the same images that an earlier push or run of the tag left under other ports. A copy a container still uses is refused by Docker and stays until `cleanup`.
 - **A tag leaves the builder board when it leaves the registry.** `prune --tag` and the 3 days rule remove the tag's images from the board's Docker first, then from the registry, so both ways of building give the disk back by the same rules. An image a container still uses stays until `cleanup`.
-- **A tag stays while the board is away.** With the board off or unreachable for 30 seconds, the registry keeps the tag as the record of what the board holds: `prune --tag` and `prune --all` fail before removing anything, and `up`, `down` and a full push say why they kept the stale tags and try again the next time.
+- **Nothing is cleaned while the board is away.** When the board does not answer within 30 seconds, it keeps its build cache and the registry keeps the tags, as the record of what the board holds: `prune` fails before removing anything, and `up` and `down` say that the cleanup was skipped and leave it to the next `up`, `down` or `push`.
 - **Tested on a VENTUNO Q**, whose Docker uses the containerd image store. A board with the classic image store is untested as a builder, and the SBOM the build attaches to each image needs the containerd one.
-- **`up`, `down` and `status` work while the board is off.** `status` never contacts it, `up` and `down` only when a tag is stale. `up` starts only the registry, and `status` names the board that builds. The builder of the developer machine is left as it is: `down` stops it if it runs, and `prune --all` removes it.
+- **`up`, `down` and `status` work while the board is off.** `status` never contacts it; `up` and `down` contact it for the cleanup only. `up` starts only the registry, and `status` names the board that builds. The builder of the developer machine is left as it is: `down` stops it if it runs, and `prune --all` removes it.
 
 ## up, down, status
 
@@ -47,7 +47,7 @@ The tool runs two containers on the developer machine: the registry the boards p
 
 - `up` creates what is missing and starts what is stopped, waits until the registry answers, then drops the build cache and the tags no push used for 3 days.
 - `down` waits for running pushes, prunes and board runs to end, drops the build cache and the tags no push used for 3 days, then stops both. The rest of their data stays for the next `up`.
-- `status` reports both states, the registry folder and its size, the build cache size, and every tag with its images and last push time, oldest first, marking tags not pushed for 3 days as stale: the next `up`, `down` or full `push` drops them. It reads the tags from the registry folder, so it works while the tool is down, and it starts nothing.
+- `status` reports both states, the registry folder and its size, the build cache size, and every tag with its images and last push time, oldest first, marking tags not pushed for 3 days as stale: the next `up`, `down` or `push` drops them. It reads the tags from the registry folder, so it works while the tool is down, and it starts nothing.
 
 A tag lives 3 days from its last push. Only a push dates it: a board run does not, so a tag still in use after 3 days needs a new push, which rebuilds little while its cache is warm. `up` and `down` report the tags they dropped.
 

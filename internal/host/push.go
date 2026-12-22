@@ -20,7 +20,7 @@ import (
 type PushRequest struct {
 	Source    string   `json:"source,omitempty" jsonschema:"app-bricks-py checkout to build from; default the current directory when it is one, else the source set in ~/.config/arduino-test-buddy/config.yaml; whether it is a worktree is the caller's choice"`
 	Tag       string   `json:"tag,omitempty" jsonschema:"image tag; default the branch name, or bt-<worktree folder> on a detached HEAD"`
-	Targets   []string `json:"targets,omitempty" jsonschema:"names of the bake targets to build and push; default every container, which also drops the build cache and the tags no push used for 3 days"`
+	Targets   []string `json:"targets,omitempty" jsonschema:"names of the bake targets to build and push; default every container"`
 	SkipWheel bool     `json:"skip_wheel,omitempty" jsonschema:"reuse dist/ instead of rebuilding the wheel"`
 }
 
@@ -34,7 +34,7 @@ type PushResult struct {
 	BuiltOn string `json:"built_on,omitempty"`
 	// WaitedS is how long the push queued for its turn on the builder board.
 	WaitedS float64 `json:"waited_for_board_seconds,omitempty"`
-	// Images lists every repository carrying the tag, including those an earlier full push of the tag left.
+	// Images lists every repository carrying the tag, including those an earlier push of the tag left.
 	Images []string `json:"images"`
 	Steps  []Step   `json:"steps"`
 	Error  string   `json:"error,omitempty"`
@@ -48,7 +48,7 @@ var slugRE = regexp.MustCompile(`[^a-z0-9._-]+`)
 // targetRE is the name of a bake target: anything else would reach bake as an option or as a remote build definition.
 var targetRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*$`)
 
-// Push builds with the repository's own tasks, on the tool's builder or on the board flagged as builder, and the images reach the registry; a full push then drops the cache and the tags no push used for 3 days. It needs the tool up.
+// Push builds with the repository's own tasks, on the tool's builder or on the board flagged as builder, and the images reach the registry; it then drops the cache and the tags no push used for 3 days. It needs the tool up.
 func (h *Host) Push(ctx context.Context, req PushRequest) (*PushResult, error) {
 	for _, t := range req.Targets {
 		if !targetRE.MatchString(t) {
@@ -99,10 +99,8 @@ func (h *Host) Push(ctx context.Context, req PushRequest) (*PushResult, error) {
 		res.Error = "the build pushed nothing tagged " + req.Tag
 		return res, nil
 	}
-	if len(req.Targets) == 0 {
-		steps, _, _ := h.pruneUnused(ctx, board, true)
-		res.Steps = append(res.Steps, steps...)
-	}
+	steps, _, _ := h.pruneUnused(ctx, board)
+	res.Steps = append(res.Steps, steps...)
 	return res, nil
 }
 
@@ -206,8 +204,8 @@ func (h *Host) markPushed(images []string) {
 	}
 }
 
-// pruneUnused drops the stale tags, from the builder board too when one is given, and with trim the stale build cache of the board or of this machine, unless a push, a prune or a board run holds the cache, which leaves them to the next up, down or full push. It returns its steps, the cache one first, the tags it dropped, and why it kept the stale ones when the builder board is away.
-func (h *Host) pruneUnused(ctx context.Context, board string, trim bool) ([]Step, []string, error) {
+// pruneUnused drops the build cache and the tags no push used within keep, where the builds run: this machine or the builder board. It runs after every up and push, unless a push, a prune or a board run holds the cache, or the builder board is away: both leave the cleanup to the next up, down or push. It returns its steps, the cache one first, the tags it dropped, and why the board was skipped.
+func (h *Host) pruneUnused(ctx context.Context, board string) ([]Step, []string, error) {
 	exclusive, err := h.lock(true, false)
 	if errors.Is(err, errBusy) {
 		return []Step{{Name: "prune unused build cache and tags: skipped, a push or a board run is in progress"}}, nil, nil
@@ -216,14 +214,15 @@ func (h *Host) pruneUnused(ctx context.Context, board string, trim bool) ([]Step
 		return []Step{{Name: "prune unused build cache and tags", Output: err.Error(), ExitCode: -1}}, nil, nil
 	}
 	defer exclusive.release()
-	tags, steps, kept := h.dropStaleTags(ctx, board)
-	if trim {
-		steps = append([]Step{h.trimCache(ctx, board)}, steps...)
+	if err := h.reach(ctx, board); err != nil {
+		return []Step{{Name: "prune unused build cache and tags: skipped, " + err.Error()}}, nil, err
 	}
-	return steps, tags, kept
+	trim := h.trimCache(ctx, board)
+	tags, steps := h.dropStaleTags(ctx, board)
+	return append([]Step{trim}, steps...), tags, nil
 }
 
-// trimCache drops the build cache no push used within keep, on the builder board when one is given, else on this machine; a full push rebuilds every container, so it refreshes everything its branch still needs. The caller holds the lock.
+// trimCache drops the build cache no build used within keep, on the builder board when one is given, else on this machine. The caller holds the lock and reached the board.
 func (h *Host) trimCache(ctx context.Context, board string) Step {
 	until := fmt.Sprintf("until=%dh", int(keep.Hours()))
 	if board != "" {
@@ -234,8 +233,8 @@ func (h *Host) trimCache(ctx context.Context, board string) Step {
 	return step
 }
 
-// dropStaleTags deletes the tags no push touched within keep, from the builder board too when one is given, and frees the layers only they used; a board run does not date a tag. It returns the tags it dropped, or why it kept them all while the board is away. The caller holds the lock and the registry runs.
-func (h *Host) dropStaleTags(ctx context.Context, board string) ([]string, []Step, error) {
+// dropStaleTags deletes the tags no push touched within keep, from the builder board too when one is given, and frees the layers only they used; a board run does not date a tag. The caller holds the lock and reached the board, and the registry runs.
+func (h *Host) dropStaleTags(ctx context.Context, board string) ([]string, []Step) {
 	now := time.Now()
 	var tags, refs []string
 	for _, t := range h.tags() {
@@ -245,16 +244,13 @@ func (h *Host) dropStaleTags(ctx context.Context, board string) ([]string, []Ste
 		tags, refs = append(tags, t.Name), append(refs, t.refs()...)
 	}
 	if len(refs) == 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
 	steps, err := h.dropTags(ctx, board, refs)
-	if errors.Is(err, errBoardAway) {
-		return nil, []Step{{Name: "drop the stale tags: skipped, " + err.Error()}}, err
-	}
 	if err != nil {
 		steps = append(steps, Step{Name: "wait for the registry", Output: err.Error(), ExitCode: 1})
 	}
-	return tags, steps, nil
+	return tags, steps
 }
 
 func gitRevision(ctx context.Context, dir string) (string, error) {

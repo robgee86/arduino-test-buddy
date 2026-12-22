@@ -120,7 +120,7 @@ func TestPushBuildsOnTheBuilderBoardAndPushesFromItsDocker(t *testing.T) {
 	}
 }
 
-func TestNarrowedPushOnTheBuilderBoardKeepsItsCache(t *testing.T) {
+func TestPushOfSelectedTargetsOnTheBuilderBoardTrimsItsCacheToo(t *testing.T) {
 	h, cmd, _ := newHost(t, map[string][]string{"app-bricks/tps": {"main"}})
 	builderBoard(t, h)
 	cmd.answers["docker image ls"] = result{out: "localhost:23456/app-bricks/tps:main\n"}
@@ -128,8 +128,8 @@ func TestNarrowedPushOnTheBuilderBoardKeepsItsCache(t *testing.T) {
 	if err != nil || res.Error != "" {
 		t.Fatalf("unexpected result: %+v %v", res, err)
 	}
-	if !cmd.ran("task build:containers -- tps") || cmd.ran("builder prune") || cmd.ran("image rm") {
-		t.Errorf("a narrowed push builds its targets and prunes nothing:\n%s", strings.Join(cmd.commands, "\n"))
+	if !cmd.ran("task build:containers -- tps") || !cmd.ran(boardEnv+" docker builder prune --force --filter until=72h") || cmd.ran("image rm") {
+		t.Errorf("a push of selected targets builds them, trims the cache of the board and removes no image:\n%s", strings.Join(cmd.commands, "\n"))
 	}
 }
 
@@ -212,10 +212,12 @@ func TestTheBuilderBoardPushesThroughItsTunnelButNeverDeletes(t *testing.T) {
 	}
 }
 
-func TestUpAndDownWithNoStaleTagLeaveTheBuilderBoardAndTheBuilderOfThisMachineAlone(t *testing.T) {
+func TestUpAndDownTrimTheCacheOfTheBuilderBoardAndLeaveTheBuilderOfThisMachineAlone(t *testing.T) {
 	h, cmd, _ := newHost(t, map[string][]string{})
 	builderBoard(t, h)
 	cmd.down()
+	cmd.answers["docker builder prune"] = result{out: "Total:\t1.2GB\n"}
+	trim := boardEnv + " docker builder prune --force --filter until=72h"
 	st, err := h.Up(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -227,18 +229,16 @@ func TestUpAndDownWithNoStaleTagLeaveTheBuilderBoardAndTheBuilderOfThisMachineAl
 	if !cmd.ran("docker update --restart=no arduino-test-buddy-registry") || cmd.ran("buildx_buildkit") {
 		t.Errorf("only the registry is the tool's to keep from restarting:\n%s", all)
 	}
-	if st.BuilderBoard != "ventunoq" {
-		t.Errorf("the status must name the board that builds: %+v", st)
+	if st.BuilderBoard != "ventunoq" || st.Trimmed != "1.2GB" || st.Skipped != "" || !cmd.ran(trim) {
+		t.Errorf("up must name the board that builds and trim its cache: %+v\n%s", st, all)
 	}
 	delete(cmd.answers, "docker ps")
-	if st, err = h.Status(context.Background()); err != nil || !st.Up() || st.Builder != Stopped {
-		t.Errorf("with a builder board the tool is up once the registry runs: %+v %v", st, err)
+	cmd.commands = nil
+	if st, err = h.Status(context.Background()); err != nil || !st.Up() || st.Builder != Stopped || cmd.ran("DOCKER_HOST") {
+		t.Errorf("with a builder board the tool is up once the registry runs, and the status never reaches the board: %+v %v", st, err)
 	}
-	if _, err := h.Down(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if cmd.ran("DOCKER_HOST") {
-		t.Errorf("with no stale tag, up, status and down must not reach the board:\n%s", strings.Join(cmd.commands, "\n"))
+	if st, err = h.Down(context.Background()); err != nil || st.Trimmed != "1.2GB" || !cmd.ran(trim) || cmd.ran("buildx prune") {
+		t.Errorf("down must trim the cache of the board: %+v %v\n%s", st, err, strings.Join(cmd.commands, "\n"))
 	}
 }
 
@@ -261,7 +261,7 @@ func staleOnBoard(t *testing.T) (*Host, *fakeCommander, *fakeRegistry) {
 // boardImagesRemoved is the one removal a dropped tps:forgotten asks of the board: its copies under every tunnel port, and nothing the registry did not drop.
 const boardImagesRemoved = boardEnv + " docker image rm localhost:20001/app-bricks/tps:forgotten localhost:20002/app-bricks/tps:forgotten"
 
-func TestAStaleTagIsDroppedFromTheBuilderBoardTooByUpDownAndAFullPush(t *testing.T) {
+func TestAStaleTagIsDroppedFromTheBuilderBoardTooByUpDownAndAPush(t *testing.T) {
 	drops := map[string]func(*Host) ([]string, error){
 		"up": func(h *Host) ([]string, error) {
 			st, err := h.Up(context.Background())
@@ -271,8 +271,8 @@ func TestAStaleTagIsDroppedFromTheBuilderBoardTooByUpDownAndAFullPush(t *testing
 			st, err := h.Down(context.Background())
 			return st.Dropped, err
 		},
-		"full push": func(h *Host) ([]string, error) {
-			_, err := h.Push(context.Background(), PushRequest{Source: checkout(t, "kept"), SkipWheel: true})
+		"push": func(h *Host) ([]string, error) {
+			_, err := h.Push(context.Background(), PushRequest{Source: checkout(t, "kept"), Targets: []string{"tps"}, SkipWheel: true})
 			return []string{"forgotten"}, err
 		},
 	}
@@ -292,21 +292,28 @@ func TestAStaleTagIsDroppedFromTheBuilderBoardTooByUpDownAndAFullPush(t *testing
 	}
 }
 
-func TestAStaleTagStaysWhileTheBuilderBoardIsAway(t *testing.T) {
+// away makes the builder board stop answering.
+func away(cmd *fakeCommander) {
+	cmd.answers["docker version"] = result{out: "ssh: connect to host ventunoq port 22: Operation timed out", code: 255}
+}
+
+func TestNothingIsCleanedWhileTheBuilderBoardIsAway(t *testing.T) {
 	h, cmd, reg := staleOnBoard(t)
-	cmd.answers["docker image ls"] = result{out: "ssh: connect to host ventunoq port 22: Operation timed out", code: 255}
+	away(cmd)
 	st, err := h.Up(context.Background())
 	if err != nil {
 		t.Fatalf("up must work with the board off: %v", err)
 	}
-	if len(reg.deleted) != 0 || len(st.Dropped) != 0 || cmd.ran("image rm") || cmd.ran("garbage-collect") {
-		t.Errorf("the registry keeps a tag the board still holds, for the next attempt: %v %v\n%s", reg.deleted, st.Dropped, strings.Join(cmd.commands, "\n"))
+	all := strings.Join(cmd.commands, "\n")
+	if len(reg.deleted) != 0 || len(st.Dropped) != 0 || cmd.ran("image rm") || cmd.ran("builder prune") || cmd.ran("garbage-collect") {
+		t.Errorf("the board keeps its cache and the registry the tags the board still holds, for the next attempt: %v %v\n%s", reg.deleted, st.Dropped, all)
 	}
-	if len(st.Tags) != 2 || !strings.Contains(st.Kept, "ventunoq keeps its images") {
-		t.Errorf("the status must still list the stale tag and say why it stayed: %+v", st)
+	skipped := "ventunoq keeps its build cache and its images, and the registry its tags: ssh: connect to host ventunoq port 22: Operation timed out"
+	if len(st.Tags) != 2 || !strings.Contains(st.Skipped, skipped) {
+		t.Errorf("the status must still list the stale tag and say why nothing was cleaned: %+v", st)
 	}
-	if st, err = h.Down(context.Background()); err != nil || len(reg.deleted) != 0 || !strings.Contains(st.Kept, "ventunoq keeps its images") || !cmd.ran("docker stop "+RegistryName) {
-		t.Errorf("down must stop the registry, keep the tag and say why: %+v %v", st, err)
+	if st, err = h.Down(context.Background()); err != nil || len(reg.deleted) != 0 || !strings.Contains(st.Skipped, skipped) || cmd.ran("builder prune") || !cmd.ran("docker stop "+RegistryName) {
+		t.Errorf("down must stop the registry, clean nothing and say why: %+v %v", st, err)
 	}
 }
 
@@ -320,7 +327,7 @@ func TestPruneTagRemovesItFromTheBuilderBoardToo(t *testing.T) {
 	}
 
 	h, cmd, reg = staleOnBoard(t)
-	cmd.answers["docker image ls"] = result{out: "ssh: Could not resolve hostname ventunoq", code: 255}
+	away(cmd)
 	if _, err := h.Prune(context.Background(), PruneRequest{Tag: "forgotten"}); !errors.Is(err, errBoardAway) || len(reg.deleted) != 0 {
 		t.Errorf("with the board away the prune must fail and delete nothing: %v %v", err, reg.deleted)
 	}
@@ -335,11 +342,16 @@ func TestPruneEmptiesTheCacheWhereTheBuildsRun(t *testing.T) {
 	if !cmd.ran(boardEnv+" docker builder prune --force --all") || cmd.ran("buildx prune") {
 		t.Errorf("the cache to empty is the one of the builder board:\n%s", strings.Join(cmd.commands, "\n"))
 	}
+	cmd.commands = nil
+	away(cmd)
+	if _, err := h.Prune(context.Background(), PruneRequest{Cache: true}); !errors.Is(err, errBoardAway) || cmd.ran("builder prune") {
+		t.Errorf("with the board away the prune must fail: %v", err)
+	}
 }
 
 func TestPruneAllRemovesEveryTagFromTheBuilderBoardOrNothingWhileItIsAway(t *testing.T) {
 	h, cmd, _ := staleOnBoard(t)
-	cmd.answers["docker image ls"] = result{out: "ssh: connect to host ventunoq port 22: Operation timed out", code: 255}
+	away(cmd)
 	if _, err := h.Prune(context.Background(), PruneRequest{All: true}); !errors.Is(err, errBoardAway) || cmd.ran("docker rm") || cmd.ran("builder prune") {
 		t.Errorf("with the board away nothing goes: %v\n%s", err, strings.Join(cmd.commands, "\n"))
 	}
