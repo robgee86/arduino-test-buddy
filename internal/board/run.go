@@ -125,6 +125,10 @@ func (b *Board) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 
 // run1 is one run inside the session's turn.
 func (b *Board) run1(ctx context.Context, dev Dev, req RunRequest, marker *regexp.Regexp, timeout time.Duration, res *RunResult) error {
+	// A session that runs keeps counting on the board, whether it picked it or was sent to it.
+	if _, err := b.record(ctx, anyCount); err != nil {
+		return err
+	}
 	if IsExample(req.App) && !req.AllowFlash {
 		out, err := b.run(ctx, shell.Join("test", "-d", examplePath(req.App)+"/sketch"))
 		if err != nil {

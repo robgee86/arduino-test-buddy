@@ -69,6 +69,13 @@ func (d Defaults) board(t Target) (*board.Board, error) {
 
 type preflightIn struct{ Target }
 
+type pickIn struct {
+	Boards   []string `json:"boards" jsonschema:"SSH alias or user@host of every board that fits the session, in order of preference"`
+	Tag      string   `json:"tag,omitempty" jsonschema:"tag of the session's dev images; empty runs the released stack"`
+	Session  string   `json:"session,omitempty" jsonschema:"name of the session; default the tag, or released without one. Sessions that share a tag or run the released stack at the same time need a name each"`
+	Registry string   `json:"registry,omitempty" jsonschema:"registry prefix of the dev images; default the host registry through a tunnel"`
+}
+
 type hostIn struct{}
 
 type examplesIn struct {
@@ -180,8 +187,27 @@ func register(s *mcp.Server, d Defaults) {
 	destructive := &mcp.ToolAnnotations{DestructiveHint: ptr(true)}
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "board_pick",
+		Description: "Choose the board a session works on among boards that all fit it, so sessions running at the same time spread over the boards: the board the session is already on, else the one with the fewest other sessions, the first of the list among equals. Records the session on that board and returns it with the other sessions on each candidate; pass it as board, with the same tag and session, to every later call. Never waits and never refuses: a record only orders the candidates, stops counting an hour after the session's last run and goes with board_cleanup. A board that does not answer is left out and named.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in pickIn) (*mcp.CallToolResult, *board.Picked, error) {
+		if len(in.Boards) == 0 {
+			return nil, nil, fmt.Errorf("no board to pick from: pass boards")
+		}
+		var candidates []*board.Board
+		for _, name := range in.Boards {
+			b, err := d.board(Target{Board: name, Tag: in.Tag, Session: in.Session, Registry: in.Registry})
+			if err != nil {
+				return nil, nil, err
+			}
+			candidates = append(candidates, b)
+		}
+		out, err := board.Pick(ctx, candidates)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "board_preflight",
-		Description: "Board state as facts before a test session: disk, CLI version, kernel version, apps, app folders, containers, images, dev images present for the tag, models, assets, video devices and audio cards.",
+		Description: "Board state as facts before a test session: disk, CLI version, kernel version, the sessions working on the board, apps, app folders, containers, images, dev images present for the tag, models, assets, video devices and audio cards.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in preflightIn) (*mcp.CallToolResult, *board.Preflight, error) {
 		b, err := d.board(in.Target)

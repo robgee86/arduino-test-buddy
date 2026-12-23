@@ -49,6 +49,7 @@ Defaults for the board, tag, session name, registry and turn wait can be baked i
 | `buddy_status` | status | read-only, starts nothing |
 | `buddy_push` | push | needs the tool up; minutes on the first build of a machine; builds on the first board flagged as builder, queueing for its turn, else on this machine; `builder` names another place for one push and is the user's choice |
 | `buddy_prune` | prune | destructive, scoped to the tool's registry and builder, and on the boards flagged as builder their build cache and the pruned tag's images |
+| `board_pick` | pick | chooses among `boards` the one with the fewest sessions and records the session there; never waits |
 | `board_preflight` | preflight | read-only |
 | `board_examples` | examples | read-only |
 | `board_run` | run | queues for the board's turn, then blocks until the marker or the timeout |
@@ -56,6 +57,8 @@ Defaults for the board, tag, session name, registry and turn wait can be baked i
 | `board_exec` | exec | shell inside a container |
 | `board_shell` | shell | shell on the board's host, not for `arduino-app-cli` |
 | `board_cleanup` | cleanup | destructive, scoped to the session, the images its apps pulled included; `dry_run` first. The emergency `cleanup --all` has no tool: a person runs it from a terminal |
+
+One server serves several sessions at the same time: its calls run together, so agents working in parallel share it, each with its own `session` or `tag`.
 
 Results are structured content, the same JSON `--format json` prints. Errors of the operation itself, such as a failed start, come back inside the result so the agent can read them; only unreachable boards and malformed input are tool errors.
 

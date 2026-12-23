@@ -24,7 +24,7 @@ const (
 	AssetsDir   = "/var/lib/arduino-app-cli/assets"
 	ModelsDir   = "/var/lib/arduino-app-cli/models"
 
-	// StateDir holds what a session remembers on the board between calls and reboots: the images its apps pulled.
+	// StateDir holds what a session remembers on the board between calls and reboots: the images its apps pulled, and that it works on the board.
 	StateDir = "/home/arduino/.cache/arduino-test-buddy"
 
 	// lockFile serializes every App CLI call across processes and hosts, the CLI corrupts the board when run twice.

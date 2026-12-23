@@ -44,6 +44,8 @@ type Remaining struct {
 	running          map[string]bool
 	// recorded tells that the session still has a record of pulled images, even when none of them is left.
 	recorded bool
+	// present tells that the board still counts the session among those working on it.
+	present bool
 }
 
 // CleanupReport lists what was removed and what remains.
@@ -176,6 +178,9 @@ func (b *Board) dockerSteps(req CleanupRequest, state Remaining) []Step {
 			steps = append(steps, step("remove assets folder "+a, shell.Join("rm", "-rf", AssetsDir+"/"+a)))
 		}
 	}
+	if state.present {
+		steps = append(steps, step("forget that the session works on the board", shell.Join("rm", "-f", b.sessionFile())+"; "+shell.Join("rmdir", StateDir)+" 2>/dev/null || true"))
+	}
 	return steps
 }
 
@@ -195,9 +200,10 @@ func (b *Board) inventory(ctx context.Context, brick string) (Remaining, error) 
 		"images":     "docker images --format '{{.Repository}}:{{.Tag}}'",
 		"assets":     shell.Join("ls", "-1", AssetsDir),
 		"pulled":     shell.Join("cat", b.pulledFile()),
+		"present":    shell.Join("ls", b.sessionFile()),
 		"packaged":   packagedAssets,
 	}
-	order := []string{"apps", "containers", "networks", "images", "assets", "pulled", "packaged"}
+	order := []string{"apps", "containers", "networks", "images", "assets", "pulled", "present", "packaged"}
 	if brick != "" {
 		commands["leftovers"] = shell.Join("find", ExamplesDir+"/bricks/arduino/"+brick, "-mindepth", "2", "-maxdepth", "2", "(", "-name", "data", "-o", "-name", ".cache", ")")
 		order = append(order, "leftovers")
@@ -217,6 +223,7 @@ func (b *Board) inventory(ctx context.Context, brick string) (Remaining, error) 
 		Assets:           []string{},
 		ExampleLeftovers: lines(s["leftovers"]),
 		recorded:         len(lines(s["pulled"])) > 0,
+		present:          s["present"] != "",
 	}
 	// The app folders are the apps: the CLI names apps after them, and lists only those it can parse.
 	state.Apps = append(state.Apps, lines(s["apps"])...)

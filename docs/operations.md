@@ -68,9 +68,30 @@ A tag lives 3 days from its last push. Only a push dates it: a board run does no
 
 Gives back disk on the developer machine, after running pushes and board runs end. `--tag` deletes the tag's images, from the Docker of the boards flagged as builder too, and frees the layers no other tag uses, ahead of the 3 days after which the tool drops it by itself; `--cache` empties the build cache of the developer machine and of those boards; `--all` removes the registry container, its folder and the builder with its cache, and on those boards the images of every tag and the build cache. It touches nothing outside the tool's registry, folder and builder, and on those boards their build cache and the images of the pruned tags.
 
+## pick
+
+Chooses the board a session works on among boards that all fit it, so sessions started at the same time spread over the boards instead of queueing on one. The caller lists the candidates, preferred first, since only the caller knows which boards have the hardware a test needs:
+
+```console
+$ arduino-test-buddy --session qa-camera pick unoq-1 unoq-2 unoq-3
+board: unoq-2  session: qa-camera
+  unoq-1  other sessions: qa-audio
+  unoq-2  other sessions: none
+  unoq-3  other sessions: none
+work with: --board unoq-2 --session qa-camera
+```
+
+It picks the board the session is already on, else the one with the fewest other sessions, the first of the list among equals, and records the session there. The session then passes that board to every later call, as it passes its tag and name: the tool keeps no session state on the developer machine.
+
+- **A record never holds a board.** It is an empty file on the board, `bt-<session>.session`, that only orders the candidates of a later pick. `pick` never waits and never refuses: with every board busy it returns the least busy one, and the sessions on it take turns as ever.
+- **A record cannot go stale for long.** It counts for one hour from the session's last `pick` or `run` on the board, each `run` renews it, `cleanup` removes it, and a `pick` or `run` on the board deletes the records older than that. A session that died without a cleanup stops counting an hour later.
+- **Every session counts, picked or not.** A session sent to a board with `--board` is recorded there by its first `run`.
+- **Two sessions never take the same free board.** The records of a board are read and written under a lock on the board, and a board another session took since the first look is left to that session.
+- **A board that does not answer is left out** and named in the result; `pick` fails only when no candidate answers.
+
 ## preflight
 
-One round trip returning the board state as facts: hostname, CLI version, free disk, kernel version, apps, app folders, containers, images, which images of the tag the board already pulled, models, assets folders, video devices and audio cards.
+One round trip returning the board state as facts: hostname, CLI version, free disk, kernel version, the sessions working on the board, apps, app folders, containers, images, which images of the tag the board already pulled, models, assets folders, video devices and audio cards.
 
 ## examples
 
@@ -95,7 +116,7 @@ A session's own test app is restarted rather than started, so one left running b
 
 ## cleanup
 
-Waits for the session's turn, then removes in this order and only this: the session's `bt-<session>-*` apps and their folders through `app destroy`, found by folder since the CLI names apps after their folders; the containers with their volumes and the networks of those apps and of the named brick's examples, except an example another session kept running, which is reported; the images of the tag pulled on the board, under any tunnel port; the other images the session's runs recorded as pulled by its apps, then their record; the assets folder of the tag, last. An image a container outside the session uses is refused by Docker: it stays, with its record, and is reported. Without a tag the session is the released stack: its record then names the release images its runs pulled, and they go too.
+Waits for the session's turn, then removes in this order and only this: the session's `bt-<session>-*` apps and their folders through `app destroy`, found by folder since the CLI names apps after their folders; the containers with their volumes and the networks of those apps and of the named brick's examples, except an example another session kept running, which is reported; the images of the tag pulled on the board, under any tunnel port; the other images the session's runs recorded as pulled by its apps, then their record; the assets folder of the tag; the record that the session works on the board, last. An image a container outside the session uses is refused by Docker: it stays, with its record, and is reported. Without a tag the session is the released stack: its record then names the release images its runs pulled, and they go too.
 
 Data written inside shipped example folders is reported, never deleted, since it sits among shipped files. The result lists every step with its output and ends with what the board still holds. `--dry-run` prints the plan without running it. The host registry is untouched: one tag serves every board, so `prune --tag` handles it once the last board is clean, and the tool drops it by itself 3 days after its last push.
 

@@ -1,6 +1,6 @@
 # Disk: what is stored where
 
-The tool keeps state in exactly four places, each with a fixed name, so nothing can leak unseen: the registry data, the build cache, the images on a board and their record. The build cache is on the developer machine and on each board flagged as builder, which also holds the images it built. None of them holds anything that can't be rebuilt from a checkout.
+The tool keeps state in exactly four places, each with a fixed name, so nothing can leak unseen: the registry data, the build cache, the images on a board and the records of its sessions. The build cache is on the developer machine and on each board flagged as builder, which also holds the images it built. None of them holds anything that can't be rebuilt from a checkout.
 
 | What | Where | Size | How to see it | How to get it back |
 |---|---|---|---|---|
@@ -9,6 +9,7 @@ The tool keeps state in exactly four places, each with a fixed name, so nothing 
 | Build cache on each board flagged as builder | the build cache of the board's Docker | uncompressed layers, up to about twice the images | `arduino-test-buddy --board <board> shell 'docker system df'` | entries no push used for 3 days are dropped after every push and on every `up` and `down`, unless the board does not answer; `prune --cache` empties it |
 | Pulled images on a board | the board's Docker: the dev images, named `localhost:<port>/app-bricks/<image>:<tag>`, and the images the apps pulled by themselves; on the builder board, every image of the tag it built, under the same names | what the session's apps used, or the whole tag on the builder board | `preflight --tag <tag>`, `cleanup --dry-run` | `cleanup --tag <tag>`; on the builder board also `prune --tag` and the 3 days rule |
 | Record of pulled images on a board | `/home/arduino/.cache/arduino-test-buddy/bt-<session>.pulled`, one image per line | a few lines | `cleanup --dry-run` | `cleanup` of the session removes it after its images |
+| Record that a session works on a board | `/home/arduino/.cache/arduino-test-buddy/bt-<session>.session`, an empty file dated by the session's last `pick` or `run` | nothing | `preflight` | `cleanup` of the session removes it; one hour after that date it stops counting and the next `pick` or `run` on the board deletes it |
 
 ## The registry
 

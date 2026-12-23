@@ -38,13 +38,15 @@ type ImageInfo struct {
 
 // Preflight is the state of a board before a test session, as facts rather than prose.
 type Preflight struct {
-	Board        string          `json:"board"`
-	Hostname     string          `json:"hostname"`
-	CLIVersion   string          `json:"cli_version"`
-	DiskFreeMB   int64           `json:"disk_free_mb"`
-	Kernel       string          `json:"kernel"`
-	Dev          Dev             `json:"dev,omitempty"`
-	DevImages    []string        `json:"dev_images"`
+	Board      string   `json:"board"`
+	Hostname   string   `json:"hostname"`
+	CLIVersion string   `json:"cli_version"`
+	DiskFreeMB int64    `json:"disk_free_mb"`
+	Kernel     string   `json:"kernel"`
+	Dev        Dev      `json:"dev,omitempty"`
+	DevImages  []string `json:"dev_images"`
+	// Sessions are the sessions that picked the board or ran on it within the last hour and did not clean up.
+	Sessions     []string        `json:"sessions"`
 	Apps         []App           `json:"apps"`
 	AppFolders   []string        `json:"app_folders"`
 	Containers   []ContainerInfo `json:"containers"`
@@ -57,12 +59,13 @@ type Preflight struct {
 
 // Preflight gathers the board state in one round trip.
 func (b *Board) Preflight(ctx context.Context) (*Preflight, error) {
-	order := []string{"hostname", "cli", "disk", "kernel", "apps", "appdirs", "containers", "images", "models", "assets", "video", "audio"}
+	order := []string{"hostname", "cli", "disk", "kernel", "sessions", "apps", "appdirs", "containers", "images", "models", "assets", "video", "audio"}
 	script := sectioned(map[string]string{
 		"hostname":   "hostname",
 		"cli":        "arduino-app-cli version",
 		"disk":       diskFree,
 		"kernel":     "uname -r",
+		"sessions":   liveSessions() + " | sort",
 		"apps":       appCLI(Dev{}, "app", "list", "--format", "json"),
 		"appdirs":    shell.Join("ls", "-1", AppsDir),
 		"containers": "docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}'",
@@ -88,6 +91,7 @@ func (b *Board) Preflight(ctx context.Context) (*Preflight, error) {
 		DiskFreeMB:   diskFreeMB(s["disk"]),
 		Kernel:       firstLine(s["kernel"]),
 		Dev:          b.Dev,
+		Sessions:     sessionNames(s["sessions"]),
 		Apps:         apps,
 		AppFolders:   lines(s["appdirs"]),
 		Models:       lines(s["models"]),

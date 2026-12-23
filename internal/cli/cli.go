@@ -51,7 +51,7 @@ func New() *cobra.Command {
 	pf.DurationVar(&opts.wait, "wait", board.DefaultWait, "how long run, cleanup and a push that builds on a board queue for their turn on a busy board")
 
 	root.AddCommand(
-		upCmd(opts), downCmd(opts), statusCmd(opts), pushCmd(opts), pruneCmd(opts), preflightCmd(opts), examplesCmd(opts), runCmd(opts), logsCmd(opts),
+		upCmd(opts), downCmd(opts), statusCmd(opts), pushCmd(opts), pruneCmd(opts), pickCmd(opts), preflightCmd(opts), examplesCmd(opts), runCmd(opts), logsCmd(opts),
 		execCmd(opts), shellCmd(opts), cleanupCmd(opts), mcpCmd(opts),
 	)
 	return root
@@ -61,6 +61,11 @@ func (o *options) target() (*board.Board, error) {
 	if o.board == "" {
 		return nil, fmt.Errorf("no board given: pass --board or set ARDUINO_BOARD")
 	}
+	return o.on(o.board)
+}
+
+// on is the session of the command on the board named.
+func (o *options) on(name string) (*board.Board, error) {
 	if err := board.ValidSession(o.session); err != nil {
 		return nil, err
 	}
@@ -68,7 +73,7 @@ func (o *options) target() (*board.Board, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := board.New(o.board, board.SSH{Target: o.board}, board.Dev{Registry: o.registry, Tag: o.tag})
+	b := board.New(name, board.SSH{Target: name}, board.Dev{Registry: o.registry, Tag: o.tag})
 	b.Session, b.Wait, b.Host = o.session, o.wait, h
 	return b, nil
 }
@@ -102,6 +107,29 @@ func (o *options) print(w io.Writer, v any) error {
 	}
 	_, err := io.WriteString(w, text(v))
 	return err
+}
+
+func pickCmd(o *options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "pick <board>...",
+		Short: "Choose the board a session works on among boards that all fit it: the one with the fewest sessions, recorded there until cleanup",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var candidates []*board.Board
+			for _, name := range args {
+				b, err := o.on(name)
+				if err != nil {
+					return err
+				}
+				candidates = append(candidates, b)
+			}
+			res, err := board.Pick(cmd.Context(), candidates)
+			if err != nil {
+				return err
+			}
+			return o.print(cmd.OutOrStdout(), res)
+		},
+	}
 }
 
 func preflightCmd(o *options) *cobra.Command {
