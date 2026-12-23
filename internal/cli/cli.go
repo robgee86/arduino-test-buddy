@@ -94,9 +94,20 @@ func (o *options) hostCmd(use, short string, op func(context.Context, *host.Host
 			if err != nil {
 				return err
 			}
-			return o.print(cmd.OutOrStdout(), res)
+			if err := o.print(cmd.OutOrStdout(), res); err != nil {
+				return err
+			}
+			return failure(res)
 		},
 	}
+}
+
+// failure is the error of a push that reports its own failure, so the command exits with a failure code once the result with the output of the failed step is printed.
+func failure(res any) error {
+	if push, ok := res.(*host.PushResult); ok && push.Error != "" {
+		return errors.New("push failed: " + push.Error)
+	}
+	return nil
 }
 
 func (o *options) print(w io.Writer, v any) error {
