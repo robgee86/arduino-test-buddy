@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.0](https://github.com/robgee86/arduino-test-buddy/compare/v0.8.0...v0.9.0) (2026-12-23)
+
+
+### Features
+
+* **session:** run sessions in parallel and spread them over the boards ([#29](https://github.com/robgee86/arduino-test-buddy/issues/29)) ([5a87afd](https://github.com/robgee86/arduino-test-buddy/commit/5a87afd2a4021f4b2c6ad9583a602c34973df4be))
+
+
+### Bug Fixes
+
+* **push:** exit with a failure code when the build or the push fails ([#30](https://github.com/robgee86/arduino-test-buddy/issues/30)) ([695cff5](https://github.com/robgee86/arduino-test-buddy/commit/695cff53fd596330797a65daabca3f72c2d21540))
+
 ## [0.8.0](https://github.com/robgee86/arduino-test-buddy/compare/v0.7.1...v0.8.0) (2026-12-22)
 
 
