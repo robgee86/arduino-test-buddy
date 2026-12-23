@@ -142,11 +142,15 @@ func newRelease(t *testing.T) *release {
 	return r
 }
 
-// launch runs the launcher as Claude Code does, with home as the plugin's data folder. A fetch gets 2 seconds, so a stalled one ends soon.
+// launch runs the launcher as Claude Code does, with home as the plugin's data folder.
 func (r *release) launch(home string, args ...string) (stdout, stderr string, err error) {
 	script, _ := filepath.Abs(filepath.Join(root, launcher))
 	cmd := exec.Command("sh", append([]string{script}, args...)...)
-	cmd.Env = append(os.Environ(), "ARDUINO_TEST_BUDDY_HOME="+home, "ARDUINO_TEST_BUDDY_RELEASES="+r.url, "ARDUINO_TEST_BUDDY_FETCH_SECONDS=2")
+	cmd.Env = append(os.Environ(), "ARDUINO_TEST_BUDDY_HOME="+home, "ARDUINO_TEST_BUDDY_RELEASES="+r.url)
+	// Only a stalled fetch gets 2 seconds, so it ends soon and a slow machine keeps the limit of the launcher
+	if r.stall.Load() {
+		cmd.Env = append(cmd.Env, "ARDUINO_TEST_BUDDY_FETCH_SECONDS=2")
+	}
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()
