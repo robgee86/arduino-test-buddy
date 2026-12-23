@@ -45,7 +45,7 @@ func New() *cobra.Command {
 	pf := root.PersistentFlags()
 	pf.StringVar(&opts.board, "board", os.Getenv("ARDUINO_BOARD"), "SSH alias or user@host of the board to test on (env ARDUINO_BOARD)")
 	pf.StringVar(&opts.tag, "tag", os.Getenv("ARDUINO_BOARD_TAG"), "tag of the session's dev images; empty runs the released stack (env ARDUINO_BOARD_TAG)")
-	pf.StringVar(&opts.session, "session", os.Getenv("ARDUINO_BOARD_SESSION"), "name of the session, which owns its apps on the board; default the tag, or released without one, so parallel sessions that share a tag or run the released stack need a name each (env ARDUINO_BOARD_SESSION)")
+	pf.StringVar(&opts.session, "session", os.Getenv("ARDUINO_BOARD_SESSION"), "name of the session, which owns its apps on the board, in lower case letters, digits and -; default the tag, or released without one, so parallel sessions that share a tag or run the released stack need a name each (env ARDUINO_BOARD_SESSION)")
 	pf.StringVar(&opts.registry, "registry", "", "registry prefix of the dev images; empty pulls from the host registry through a tunnel, "+board.LoadedRegistry+" for images loaded by hand")
 	pf.StringVar(&opts.format, "format", "text", "output format: text or json")
 	pf.DurationVar(&opts.wait, "wait", board.DefaultWait, "how long run, cleanup and a push that builds on a board queue for their turn on a busy board")

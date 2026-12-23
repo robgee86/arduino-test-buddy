@@ -20,7 +20,7 @@ const testPrefix = "bt-"
 // CleanupRequest scopes a cleanup to one session: its apps, one brick's examples, the session's images and the images its apps pulled.
 type CleanupRequest struct {
 	Brick  string   `json:"brick,omitempty" jsonschema:"brick whose example containers and networks are removed, e.g. video_objectdetection"`
-	Apps   []string `json:"apps,omitempty" jsonschema:"extra user apps to destroy besides the session's bt-<tag>-* ones, each named by its folder in ArduinoApps"`
+	Apps   []string `json:"apps,omitempty" jsonschema:"extra user apps to destroy besides the session's bt-<session>_* ones, each named by its folder in ArduinoApps"`
 	DryRun bool     `json:"dry_run,omitempty" jsonschema:"list the steps without running them"`
 }
 

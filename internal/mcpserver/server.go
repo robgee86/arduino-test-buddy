@@ -31,7 +31,7 @@ type Defaults struct {
 type Target struct {
 	Board    string `json:"board,omitempty" jsonschema:"SSH alias or user@host of the board; defaults to the server's --board"`
 	Tag      string `json:"tag,omitempty" jsonschema:"tag of the session's dev images; empty runs the released stack"`
-	Session  string `json:"session,omitempty" jsonschema:"name of the session, which owns its apps on the board; default the tag, or released without one. Sessions that share a tag or run the released stack at the same time need a name each, and the same one in every call"`
+	Session  string `json:"session,omitempty" jsonschema:"name of the session, which owns its apps on the board, in lower case letters, digits and -; default the tag, or released without one. Sessions that share a tag or run the released stack at the same time need a name each, and the same one in every call"`
 	Registry string `json:"registry,omitempty" jsonschema:"registry prefix of the dev images; default the host registry through a tunnel, dev.local/ for images loaded by hand"`
 }
 
@@ -72,7 +72,7 @@ type preflightIn struct{ Target }
 type pickIn struct {
 	Boards   []string `json:"boards" jsonschema:"SSH alias or user@host of every board that fits the session, in order of preference"`
 	Tag      string   `json:"tag,omitempty" jsonschema:"tag of the session's dev images; empty runs the released stack"`
-	Session  string   `json:"session,omitempty" jsonschema:"name of the session; default the tag, or released without one. Sessions that share a tag or run the released stack at the same time need a name each"`
+	Session  string   `json:"session,omitempty" jsonschema:"name of the session, in lower case letters, digits and -; default the tag, or released without one. Sessions that share a tag or run the released stack at the same time need a name each"`
 	Registry string   `json:"registry,omitempty" jsonschema:"registry prefix of the dev images; default the host registry through a tunnel"`
 }
 
@@ -254,7 +254,7 @@ func register(s *mcp.Server, d Defaults) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "board_run",
-		Description: "Wait for this session's turn on the board, copy the app folder first for host:<folder>, start the app or example with the session's dev images pulled from the host registry through a read-only tunnel that lives only for the call, wait until the marker appears in the log of this run or the timeout passes, record each container with its image, build revision and digest, listing the dev images whose digest differs from the host registry's and the other images the start pulled, which board_cleanup removes, then stop the app unless keep_running. Local apps are stored on the board as bt-<tag>-<name>, so sessions never collide. A failed start returns the start output and any brick variables it asked for.",
+		Description: "Wait for this session's turn on the board, copy the app folder first for host:<folder>, start the app or example with the session's dev images pulled from the host registry through a read-only tunnel that lives only for the call, wait until the marker appears in the log of this run or the timeout passes, record each container with its image, build revision and digest, listing the dev images whose digest differs from the host registry's and the other images the start pulled, which board_cleanup removes, then stop the app unless keep_running. Local apps are stored on the board as bt-<session>_<name>, so sessions never collide. A failed start returns the start output and any brick variables it asked for.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in runIn) (*mcp.CallToolResult, *board.RunResult, error) {
 		b, err := d.board(in.Target)
 		if err != nil {
@@ -310,7 +310,7 @@ func register(s *mcp.Server, d Defaults) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "board_cleanup",
-		Description: "Wait for this session's turn, then remove only what it owns: its bt-<tag>-* apps and their folders, the containers with their volumes and the networks of those apps and of the brick's examples unless another session kept one running, the images of the tag pulled on the board, the other images its apps pulled unless a container outside the session uses them, and the assets folder of the tag, last. Returns each step with its output and what the board still holds. Use dry_run to see the steps first.",
+		Description: "Wait for this session's turn, then remove only what it owns: its bt-<session>_* apps and their folders, the containers with their volumes and the networks of those apps and of the brick's examples unless another session kept one running, the images of the tag pulled on the board, the other images its apps pulled unless a container outside the session uses them, and the assets folder of the tag, last. Returns each step with its output and what the board still holds. Use dry_run to see the steps first.",
 		Annotations: destructive,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in cleanupIn) (*mcp.CallToolResult, *board.CleanupReport, error) {
 		b, err := d.board(in.Target)

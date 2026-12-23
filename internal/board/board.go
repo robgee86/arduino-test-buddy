@@ -133,7 +133,7 @@ func appCLI(dev Dev, args ...string) string {
 	return shell.Join(words...)
 }
 
-// SessionApp is the board name of a local test app, bt-<session>-<name>, so sessions sharing a board never collide on or remove each other's apps.
+// SessionApp is the board name of a local test app, bt-<session>_<name>, so sessions sharing a board never collide on or remove each other's apps.
 func (b *Board) SessionApp(name string) string {
 	name = strings.TrimPrefix(name, userPrefix)
 	if IsExample(name) || strings.HasPrefix(name, b.sessionPrefix()) {
@@ -145,12 +145,19 @@ func (b *Board) SessionApp(name string) string {
 // releasedSession names the session of a run on the released stack that gave no name, so it never sweeps a tagged session's apps.
 const releasedSession = "released"
 
-var sessionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+// sessionEnd ends the session name in the name of an app. No session name holds it, so the apps of a session are never taken for those of one whose name starts the same.
+const sessionEnd = "_"
 
-// ValidSession refuses a session name that cannot be part of an app folder and of a file name on the board; empty is valid and takes the default.
+var (
+	// sessionRE keeps a session name as the App CLI writes it in the names of the containers: lower case, with each run of other characters as one -.
+	sessionRE    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	notSessionRE = regexp.MustCompile(`[^a-z0-9]+`)
+)
+
+// ValidSession refuses a session name the board could take for another one; empty is valid and takes the default.
 func ValidSession(name string) error {
-	if name != "" && !sessionRE.MatchString(name) {
-		return fmt.Errorf("%q is not a session name: want letters, digits, _ and -", name)
+	if name != "" && !sessionRE.MatchString(strings.TrimPrefix(name, testPrefix)) {
+		return fmt.Errorf("%q is not a session name: want lower case letters and digits, in groups joined by one -", name)
 	}
 	return nil
 }
@@ -161,13 +168,13 @@ func (b *Board) session() string {
 	case b.Session != "":
 		return strings.TrimPrefix(b.Session, testPrefix)
 	case b.Dev.Enabled():
-		return strings.ReplaceAll(strings.TrimPrefix(b.Dev.Tag, testPrefix), ".", "-")
+		return strings.Trim(notSessionRE.ReplaceAllString(strings.ToLower(strings.TrimPrefix(b.Dev.Tag, testPrefix)), "-"), "-")
 	}
 	return releasedSession
 }
 
 // sessionPrefix starts every app the session owns.
-func (b *Board) sessionPrefix() string { return testPrefix + b.session() + "-" }
+func (b *Board) sessionPrefix() string { return testPrefix + b.session() + sessionEnd }
 
 // pulledFile lists the images the session's apps pulled by themselves, one reference per line, for cleanup to remove.
 func (b *Board) pulledFile() string { return StateDir + "/" + testPrefix + b.session() + ".pulled" }

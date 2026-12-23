@@ -38,11 +38,12 @@ func pick(t *testing.T, runners ...*fakeRunner) (*Picked, error) {
 
 func TestASessionOwnsItsAppsAndRecordsUnderItsNameWhateverItsTag(t *testing.T) {
 	for _, c := range []struct{ tag, session, app, pulled string }{
-		{"", "", "bt-released-mytest", "bt-released.pulled"},
-		{"feature.x", "", "bt-feature-x-mytest", "bt-feature-x.pulled"},
-		{"", "qa1", "bt-qa1-mytest", "bt-qa1.pulled"},
-		{"feature.x", "qa1", "bt-qa1-mytest", "bt-qa1.pulled"},
-		{"feature.x", "bt-qa1", "bt-qa1-mytest", "bt-qa1.pulled"},
+		{"", "", "bt-released_mytest", "bt-released.pulled"},
+		{"feature.x", "", "bt-feature-x_mytest", "bt-feature-x.pulled"},
+		{"Feature_X.1", "", "bt-feature-x-1_mytest", "bt-feature-x-1.pulled"},
+		{"", "qa1", "bt-qa1_mytest", "bt-qa1.pulled"},
+		{"feature.x", "qa1", "bt-qa1_mytest", "bt-qa1.pulled"},
+		{"feature.x", "bt-qa1", "bt-qa1_mytest", "bt-qa1.pulled"},
 	} {
 		b := New("x", &fakeRunner{}, Dev{Tag: c.tag})
 		b.Session = c.session
@@ -53,9 +54,9 @@ func TestASessionOwnsItsAppsAndRecordsUnderItsNameWhateverItsTag(t *testing.T) {
 			t.Errorf("a session name must leave the images to the tag: %v", b.Dev.Env())
 		}
 	}
-	for _, name := range []string{"qa/1", "../x", "a b", "-x", "a.b", "$HOME"} {
+	for _, name := range []string{"qa/1", "../x", "a b", "-x", "a.b", "$HOME", "QA", "qa_1", "qa--1", "qa-", "bt-"} {
 		if ValidSession(name) == nil {
-			t.Errorf("%q cannot name an app folder and a file on the board and must be refused", name)
+			t.Errorf("%q could be taken for another session on the board and must be refused", name)
 		}
 	}
 	if err := ValidSession(""); err != nil {
