@@ -37,7 +37,7 @@ var (
 
 // RunRequest describes one bounded run of an app or example.
 type RunRequest struct {
-	App         string        `json:"app" jsonschema:"examples:<path> for a shipped example, user:<name> or <name> for an app on the board stored as bt-<tag>-<name>, host:<folder> for an app folder on this machine, copied to the board first under its folder name"`
+	App         string        `json:"app" jsonschema:"examples:<path> for a shipped example, user:<name> or <name> for an app on the board stored as bt-<session>_<name>, host:<folder> for an app folder on this machine, copied to the board first under its folder name"`
 	Marker      string        `json:"marker,omitempty" jsonschema:"regex that ends the run when it appears in the log of this run; default BOARD-TEST SUMMARY"`
 	Timeout     time.Duration `json:"-"`
 	TimeoutS    int           `json:"timeout_seconds,omitempty" jsonschema:"seconds to wait for the marker after start; default 120"`
@@ -125,6 +125,10 @@ func (b *Board) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 
 // run1 is one run inside the session's turn.
 func (b *Board) run1(ctx context.Context, dev Dev, req RunRequest, marker *regexp.Regexp, timeout time.Duration, res *RunResult) error {
+	// A session that runs keeps counting on the board, whether it picked it or was sent to it.
+	if _, err := b.record(ctx, anyCount); err != nil {
+		return err
+	}
 	if IsExample(req.App) && !req.AllowFlash {
 		out, err := b.run(ctx, shell.Join("test", "-d", examplePath(req.App)+"/sketch"))
 		if err != nil {

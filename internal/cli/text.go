@@ -21,6 +21,7 @@ func text(v any) string {
 	case *board.Preflight:
 		fmt.Fprintf(&sb, "board: %s (%s)  cli: %s  disk free: %d MB\n", r.Board, r.Hostname, r.CLIVersion, r.DiskFreeMB)
 		fmt.Fprintf(&sb, "kernel: %s\n", r.Kernel)
+		fmt.Fprintf(&sb, "sessions on the board: %s\n", orNone(r.Sessions))
 		if r.Dev.Enabled() {
 			fmt.Fprintf(&sb, "dev tag: %s  pulled: %s\n", r.Dev.Tag, orNone(r.DevImages))
 		}
@@ -38,6 +39,16 @@ func text(v any) string {
 		fmt.Fprintf(&sb, "assets: %s\n", orNone(r.Assets))
 		fmt.Fprintf(&sb, "video: %s\n", orNone(r.VideoDevices))
 		fmt.Fprintf(&sb, "audio: %s\n", orNone(r.AudioCards))
+	case *board.Picked:
+		fmt.Fprintf(&sb, "board: %s  session: %s\n", r.Board, r.Session)
+		for _, c := range r.Candidates {
+			if c.Away != "" {
+				fmt.Fprintf(&sb, "  %s  left out: %s\n", c.Board, c.Away)
+				continue
+			}
+			fmt.Fprintf(&sb, "  %s  other sessions: %s\n", c.Board, orNone(c.Sessions))
+		}
+		fmt.Fprintf(&sb, "work with: --board %s --session %s\n", r.Board, r.Session)
 	case *host.Status:
 		power := "down"
 		if r.Up() {

@@ -6,6 +6,7 @@ package mcpserver
 import (
 	"context"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -74,6 +75,38 @@ func TestAStopEndsTheServerWhileTheClientListensForChanges(t *testing.T) {
 	s.stop()
 	if err := s.end(t); err != nil {
 		t.Errorf("a stop is a clean end: %v", err)
+	}
+}
+
+func TestCallsOfSessionsWorkingAtTheSameTimeRunTogether(t *testing.T) {
+	var started sync.WaitGroup
+	started.Add(2)
+	both := make(chan struct{})
+	go func() { started.Wait(); close(both) }()
+	// Each call ends only once the other one runs too: calls served one after the other would never end.
+	s := serveTool(t, time.Minute, func(ctx context.Context) {
+		started.Done()
+		select {
+		case <-both:
+		case <-ctx.Done():
+		}
+	})
+	ended := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := s.client.CallTool(context.Background(), &mcp.CallToolParams{Name: "work"})
+			ended <- err
+		}()
+	}
+	for range 2 {
+		select {
+		case err := <-ended:
+			if err != nil {
+				t.Errorf("a call failed: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a call waited for another one to end: sessions sharing the server would run one at a time")
+		}
 	}
 }
 

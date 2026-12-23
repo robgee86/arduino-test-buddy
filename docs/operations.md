@@ -6,7 +6,7 @@ The operations split by where they run. `up`, `down`, `status`, `push` and `prun
 
 - **Sessions take turns.** `run` and `cleanup` hold the board for their whole duration, queueing for up to `--wait` (default 30 minutes) while another session holds it, and report how long they waited. The turn is an `flock` on the board held by an ssh session whose input the tool owns, so it ends when the tool exits for any reason, `kill -9` included. When that input closes, the board side also ends its own SSH session, which drops any connection the board's Docker still keeps open through the tunnel; on a VENTUNO Q nothing of a killed session remained 3 seconds later.
 - **One App CLI at a time.** Every `arduino-app-cli` call runs under `flock -w 900 /tmp/arduino-test-buddy.lock`, since the CLI corrupts the board when run twice. A CLI typed in a shell on the board, or through `shell`, bypasses the lock.
-- **Session names.** A local test app is stored on the board as `bt-<tag>-<name>`, or `bt-released-<name>` without a tag, so sessions with different tags never collide on or remove each other's apps. The tag is the whole session key: two people testing a branch of the same name on one board share its apps and images, and either one's `run` restarts them and `cleanup` removes them. Apps named `bt-*` by hand before the tool need `cleanup --app <name>`.
+- **Session names.** A session has a name: the one given with `--session`, else the tag, else `released`. A name is lower case letters and digits, in groups joined by one `-`; a tag used as the name is written that way. A local test app is stored on the board as `bt-<session>_<name>`, so sessions with different names never collide on or remove each other's apps, also when one name starts with the other, such as `qa` and `qa-1`. Sessions with the same name on one board are one session: they share its apps, and either one's `run` restarts them and `cleanup` removes them. So sessions that share a tag, or run the released stack, need a name each to work at the same time. The images and the assets folder still belong to the tag: when two sessions share a tag on a board, the cleanup of one removes them and the next run of the other pulls again. Apps named `bt-*` by hand, or left by a version up to 0.8.0, which named them `bt-<tag>-<name>`, need `cleanup --app <name>`.
 - **What a turn does not cover.** `run --keep` leaves the app running after the turn ends, so the next session may start apps beside it. A session killed while it queues leaves its `ssh` waiting until the board frees up or the wait expires; it then takes the board for an instant and exits.
 - **Dev variables only where they belong.** Calls that run apps carry `DOCKER_REGISTRY_BASE` and `DOCKER_PYTHON_BASE_IMAGE`; cleanup calls never do, since any call carrying them recreates the assets folder of the tag.
 
@@ -68,9 +68,30 @@ A tag lives 3 days from its last push. Only a push dates it: a board run does no
 
 Gives back disk on the developer machine, after running pushes and board runs end. `--tag` deletes the tag's images, from the Docker of the boards flagged as builder too, and frees the layers no other tag uses, ahead of the 3 days after which the tool drops it by itself; `--cache` empties the build cache of the developer machine and of those boards; `--all` removes the registry container, its folder and the builder with its cache, and on those boards the images of every tag and the build cache. It touches nothing outside the tool's registry, folder and builder, and on those boards their build cache and the images of the pruned tags.
 
+## pick
+
+Chooses the board a session works on among boards that all fit it, so sessions started at the same time spread over the boards instead of queueing on one. The caller lists the candidates, preferred first, since only the caller knows which boards have the hardware a test needs:
+
+```console
+$ arduino-test-buddy --session qa-camera pick unoq-1 unoq-2 unoq-3
+board: unoq-2  session: qa-camera
+  unoq-1  other sessions: qa-audio
+  unoq-2  other sessions: none
+  unoq-3  other sessions: none
+work with: --board unoq-2 --session qa-camera
+```
+
+It picks the board the session is already on, else the one with the fewest other sessions, the first of the list among equals, and records the session there. The session then passes that board to every later call, as it passes its tag and name: the tool keeps no session state on the developer machine.
+
+- **A record never holds a board.** It is an empty file on the board, `bt-<session>.session`, that only orders the candidates of a later pick. `pick` never waits and never refuses: with every board busy it returns the least busy one, and the sessions on it take turns as ever.
+- **A record cannot go stale for long.** It counts for one hour from the session's last `pick` or `run` on the board, each `run` renews it, `cleanup` removes it, and a `pick` or `run` on the board deletes the records older than that. A session that died without a cleanup stops counting an hour later.
+- **Every session counts, picked or not.** A session sent to a board with `--board` is recorded there by its first `run`.
+- **Two sessions never take the same free board.** The records of a board are read and written under a lock on the board, and a board another session took since the first look is left to that session.
+- **A board that does not answer is left out** and named in the result; `pick` fails only when no candidate answers.
+
 ## preflight
 
-One round trip returning the board state as facts: hostname, CLI version, free disk, kernel version, apps, app folders, containers, images, which images of the tag the board already pulled, models, assets folders, video devices and audio cards.
+One round trip returning the board state as facts: hostname, CLI version, free disk, kernel version, the sessions working on the board, apps, app folders, containers, images, which images of the tag the board already pulled, models, assets folders, video devices and audio cards.
 
 ## examples
 
@@ -78,7 +99,7 @@ Lists the shipped examples of a brick, named by the brick id (`video_object_dete
 
 ## run
 
-Takes `examples:<path>` for a shipped example, `user:<name>` or a bare name for an app on the board, stored as `bt-<tag>-<name>` so sessions with different tags never collide, or `host:<folder>` for an app folder on this machine, copied to the board first under its folder name. It holds the host registry so a `down` waits for the run, waits for the session's turn, opens a tunnel from the board's loopback to a view of the host registry that serves pulls only, on a fresh port, so the board can pull but nothing on it can push or delete, starts the app or example, polls the log and the container state, and stops the app unless asked to keep it running. The board pulls only the images the app's compose files name. The result is the evidence of the run:
+Takes `examples:<path>` for a shipped example, `user:<name>` or a bare name for an app on the board, stored as `bt-<session>_<name>` so sessions with different names never collide, or `host:<folder>` for an app folder on this machine, copied to the board first under its folder name. It holds the host registry so a `down` waits for the run, waits for the session's turn, opens a tunnel from the board's loopback to a view of the host registry that serves pulls only, on a fresh port, so the board can pull but nothing on it can push or delete, starts the app or example, polls the log and the container state, and stops the app unless asked to keep it running. The board pulls only the images the app's compose files name. The result is the evidence of the run:
 
 - The log of this run only, cut at the last `App is starting` line, so an old traceback never shadows a healthy restart.
 - The images the start added to the board besides the session's dev images, such as the database a brick runs. They are recorded on the board for the session, so `cleanup` removes them and leaves the ones the board held before.
@@ -95,7 +116,7 @@ A session's own test app is restarted rather than started, so one left running b
 
 ## cleanup
 
-Waits for the session's turn, then removes in this order and only this: the session's `bt-<tag>-*` apps and their folders through `app destroy`, found by folder since the CLI names apps after their folders; the containers with their volumes and the networks of those apps and of the named brick's examples, except an example another session kept running, which is reported; the images of the tag pulled on the board, under any tunnel port; the other images the session's runs recorded as pulled by its apps, then their record; the assets folder of the tag, last. An image a container outside the session uses is refused by Docker: it stays, with its record, and is reported. Without a tag the session is the released stack: its record then names the release images its runs pulled, and they go too.
+Waits for the session's turn, then removes in this order and only this: the session's `bt-<session>_*` apps and their folders through `app destroy`, found by folder since the CLI names apps after their folders; the containers with their volumes and the networks of those apps and of the named brick's examples, except an example another session kept running, which is reported; the images of the tag pulled on the board, under any tunnel port; the other images the session's runs recorded as pulled by its apps, then their record; the assets folder of the tag; the record that the session works on the board, last. An image a container outside the session uses is refused by Docker: it stays, with its record, and is reported. Without a tag the session is the released stack: its record then names the release images its runs pulled, and they go too.
 
 Data written inside shipped example folders is reported, never deleted, since it sits among shipped files. The result lists every step with its output and ends with what the board still holds. `--dry-run` prints the plan without running it. The host registry is untouched: one tag serves every board, so `prune --tag` handles it once the last board is clean, and the tool drops it by itself 3 days after its last push.
 

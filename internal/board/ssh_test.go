@@ -132,3 +132,45 @@ func TestSSHTunnelLeadsToTheHostPortOnlyForTheTurn(t *testing.T) {
 		t.Errorf("the tunnel must close with the turn: %+v %v, %d requests", out, err, hits.Load())
 	}
 }
+
+func TestSSHSessionRecordsCountOnABoardUntilTheyAreOld(t *testing.T) {
+	s, ctx := sshTarget(t)
+	made, err := s.Run(ctx, "mktemp -d")
+	if err != nil || !made.OK() {
+		t.Fatalf("no folder for the records: %+v %v", made, err)
+	}
+	dir := strings.TrimSpace(made.Stdout)
+	t.Cleanup(func() { s.Run(context.Background(), shell.Join("rm", "-rf", dir)) })
+	record := func(session string, limit int) presence {
+		t.Helper()
+		out, err := s.Run(ctx, recordCommand(dir, session, limit))
+		if err != nil || !out.OK() {
+			t.Fatalf("recording %s failed: %+v %v", session, out, err)
+		}
+		return parsePresence(out.Stdout)
+	}
+	if got := record("bt-a", 0); got.held || !got.taken || len(got.others) != 0 {
+		t.Errorf("the first session must take a board without sessions: %+v", got)
+	}
+	if got := record("bt-b", 0); got.taken || strings.Join(got.others, ",") != "a" {
+		t.Errorf("a board with a session is not one without: %+v", got)
+	}
+	if got := record("bt-b", lookOnly); got.held || got.taken {
+		t.Errorf("a look must record nothing: %+v", got)
+	}
+	if got := record("bt-b", 1); !got.taken || strings.Join(got.others, ",") != "a" {
+		t.Errorf("a session must take a board holding as many sessions as it accepts: %+v", got)
+	}
+	if got := record("bt-a", 0); !got.held || !got.taken || strings.Join(got.others, ",") != "b" {
+		t.Errorf("a session stays on its board whatever the others: %+v", got)
+	}
+	if out, err := s.Run(ctx, shell.Join("touch", "-d", "2 hours ago", dir+"/bt-a.session")); err != nil || !out.OK() {
+		t.Fatalf("aging a record failed: %+v %v", out, err)
+	}
+	if got := record("bt-c", 0); got.taken || strings.Join(got.others, ",") != "b" {
+		t.Errorf("a session idle for longer than %s must stop counting: %+v", sessionIdle, got)
+	}
+	if out, _ := s.Run(ctx, shell.Join("ls", dir)); strings.TrimSpace(out.Stdout) != "bt-b.session" {
+		t.Errorf("an old record must go from the board: %q", out.Stdout)
+	}
+}

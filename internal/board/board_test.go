@@ -128,17 +128,17 @@ func TestAppCLIIsSerializedAndCarriesDevVariablesOnlyWhenGiven(t *testing.T) {
 func TestSessionAppNamesAreScopedToTheTag(t *testing.T) {
 	b := New("x", &fakeRunner{}, Dev{Tag: "feature.x"})
 	for in, want := range map[string]string{
-		"bt-mytest":                 "bt-feature-x-mytest",
-		"mytest":                    "bt-feature-x-mytest",
-		"bt-feature-x-mytest":       "bt-feature-x-mytest",
-		"user:mytest":               "bt-feature-x-mytest",
+		"bt-mytest":                 "bt-feature-x_mytest",
+		"mytest":                    "bt-feature-x_mytest",
+		"bt-feature-x_mytest":       "bt-feature-x_mytest",
+		"user:mytest":               "bt-feature-x_mytest",
 		"examples:bricks/arduino/a": "examples:bricks/arduino/a",
 	} {
 		if got := b.SessionApp(in); got != want {
 			t.Errorf("SessionApp(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if got := New("x", &fakeRunner{}, Dev{}).SessionApp("bt-mytest"); got != "bt-released-mytest" {
+	if got := New("x", &fakeRunner{}, Dev{}).SessionApp("bt-mytest"); got != "bt-released_mytest" {
 		t.Errorf("without a tag the app belongs to the released session: %q", got)
 	}
 }
@@ -155,15 +155,15 @@ func TestLastRun(t *testing.T) {
 
 func TestRunTakesATurnAndPullsThroughItsTunnel(t *testing.T) {
 	f := (&fakeRunner{}).
-		on(`app restart .*bt-x-probe`, restartedEvent).
-		on(`app logs .*bt-x-probe`, poll(twoRunsLog, "running")).
-		on(`docker ps`, "bt-x-probe-main-1|localhost:23456/app-bricks/python-apps-base:bt-x|abc123\n").
+		on(`app restart .*bt-x_probe`, restartedEvent).
+		on(`app logs .*bt-x_probe`, poll(twoRunsLog, "running")).
+		on(`docker ps`, "bt-x_probe-main-1|localhost:23456/app-bricks/python-apps-base:bt-x|abc123\n").
 		on(`docker image inspect`, "@@localhost:23456/app-bricks/python-apps-base:bt-x\nlocalhost:23456/app-bricks/python-apps-base@"+pushedDigest+"\n")
 	res, err := tunneled(f, "bt-x").Run(context.Background(), RunRequest{App: "bt-probe"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Started || !res.MarkerFound || res.TimedOut || !res.Stopped || res.App != "bt-x-probe" {
+	if !res.Started || !res.MarkerFound || res.TimedOut || !res.Stopped || res.App != "bt-x_probe" {
 		t.Errorf("unexpected verdict: %+v", res)
 	}
 	if strings.Contains(res.Log, "old") {
@@ -175,7 +175,7 @@ func TestRunTakesATurnAndPullsThroughItsTunnel(t *testing.T) {
 	if len(f.leases) != 1 || f.leases[0] != fakeHostPort {
 		t.Errorf("run must take one turn with a tunnel to the read-only end of the host registry: %v", f.leases)
 	}
-	if !f.ran(`DOCKER_REGISTRY_BASE=localhost:23456/ .* app stop /home/arduino/ArduinoApps/bt-x-probe`) {
+	if !f.ran(`DOCKER_REGISTRY_BASE=localhost:23456/ .* app stop /home/arduino/ArduinoApps/bt-x_probe`) {
 		t.Error("the app must start and stop through the turn's tunnel port")
 	}
 }
@@ -188,8 +188,8 @@ func TestRunRecordsTheImagesItsAppPulledForCleanup(t *testing.T) {
 		first(`docker images`, "ghcr.io/arduino/app-bricks/python-apps-base:0.13.1\ninfluxdb:2.7-alpine\n").
 		on(`docker images`, "ghcr.io/arduino/app-bricks/python-apps-base:0.13.1\ninfluxdb:2.7-alpine\ninfluxdb:2.9-alpine\n"+
 			"localhost:23456/app-bricks/python-apps-base:bt-x\n<none>:<none>\n").
-		on(`app restart .*bt-x-probe`, restartedEvent).
-		on(`app logs .*bt-x-probe`, poll(twoRunsLog, "running"))
+		on(`app restart .*bt-x_probe`, restartedEvent).
+		on(`app logs .*bt-x_probe`, poll(twoRunsLog, "running"))
 	res, err := tunneled(f, "bt-x").Run(context.Background(), RunRequest{App: "bt-probe"})
 	if err != nil {
 		t.Fatal(err)
@@ -219,8 +219,8 @@ func TestRunRecordsWhatAFailedStartPulled(t *testing.T) {
 func TestRunRecordsNothingWhenItsAppPulledNothing(t *testing.T) {
 	f := (&fakeRunner{}).
 		on(`docker images`, "influxdb:2.9-alpine\n").
-		on(`app restart .*bt-x-probe`, restartedEvent).
-		on(`app logs .*bt-x-probe`, poll(twoRunsLog, "running"))
+		on(`app restart .*bt-x_probe`, restartedEvent).
+		on(`app logs .*bt-x_probe`, poll(twoRunsLog, "running"))
 	res, err := tunneled(f, "bt-x").Run(context.Background(), RunRequest{App: "bt-probe"})
 	if err != nil {
 		t.Fatal(err)
@@ -248,9 +248,9 @@ func TestRunFailsBeforeItsTurnWhenTheHostRegistryIsDown(t *testing.T) {
 func TestRunReportsTheImagesDifferingFromTheHostRegistry(t *testing.T) {
 	python := "localhost:23456/app-bricks/python-apps-base:bt-x"
 	f := (&fakeRunner{}).
-		on(`app restart .*bt-x-probe`, restartedEvent).
-		on(`app logs .*bt-x-probe`, poll(twoRunsLog, "running")).
-		on(`docker ps`, "bt-x-probe-main-1|"+python+"|abc123\nbt-x-probe-broker-1|eclipse-mosquitto:2|\n").
+		on(`app restart .*bt-x_probe`, restartedEvent).
+		on(`app logs .*bt-x_probe`, poll(twoRunsLog, "running")).
+		on(`docker ps`, "bt-x_probe-main-1|"+python+"|abc123\nbt-x_probe-broker-1|eclipse-mosquitto:2|\n").
 		on(`docker image inspect`, "@@"+python+"\nlocalhost:20001/app-bricks/python-apps-base@sha256:stale\n")
 	res, err := tunneled(f, "bt-x").Run(context.Background(), RunRequest{App: "bt-probe"})
 	if err != nil {
@@ -282,7 +282,7 @@ func TestRunWithLoadedImagesOpensNoTunnel(t *testing.T) {
 }
 
 func TestRunReportsMissingVariables(t *testing.T) {
-	f := (&fakeRunner{}).onExit(`app restart .*bt-released-mqtt`, 1, `Error: variable "MQTT_BROKER" is required by brick arduino:mqtt`)
+	f := (&fakeRunner{}).onExit(`app restart .*bt-released_mqtt`, 1, `Error: variable "MQTT_BROKER" is required by brick arduino:mqtt`)
 	res, err := New("x", f, Dev{}).Run(context.Background(), RunRequest{App: "bt-mqtt"})
 	if err != nil {
 		t.Fatal(err)
@@ -297,8 +297,8 @@ func TestRunReportsMissingVariables(t *testing.T) {
 
 func TestRunStopsPollingWhenTheContainerExited(t *testing.T) {
 	f := (&fakeRunner{}).
-		on(`app restart .*bt-released-crash`, restartedEvent).
-		on(`app logs .*bt-released-crash`, poll("[main] ======== App is starting ====\n[main] Traceback: boom\n", "exited"))
+		on(`app restart .*bt-released_crash`, restartedEvent).
+		on(`app logs .*bt-released_crash`, poll("[main] ======== App is starting ====\n[main] Traceback: boom\n", "exited"))
 	res, err := New("x", f, Dev{}).Run(context.Background(), RunRequest{App: "bt-crash", TimeoutS: 600})
 	if err != nil {
 		t.Fatal(err)
@@ -338,12 +338,12 @@ func TestRunPushesAHostFolderUnderTheSessionName(t *testing.T) {
 	if err := mkAppDir(dir); err != nil {
 		t.Fatal(err)
 	}
-	f := (&fakeRunner{}).on(`app restart .*bt-x-local`, restartedEvent).on(`app logs`, poll(twoRunsLog, "running"))
+	f := (&fakeRunner{}).on(`app restart .*bt-x_local`, restartedEvent).on(`app logs`, poll(twoRunsLog, "running"))
 	res, err := tunneled(f, "x").Run(context.Background(), RunRequest{App: "host:" + dir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.App != "bt-x-local" || len(f.pushed) != 1 || !strings.HasSuffix(f.pushed[0], " -> "+AppsDir+"/bt-x-local") {
+	if res.App != "bt-x_local" || len(f.pushed) != 1 || !strings.HasSuffix(f.pushed[0], " -> "+AppsDir+"/bt-x_local") {
 		t.Errorf("push: %v app: %s", f.pushed, res.App)
 	}
 }
@@ -376,12 +376,12 @@ func TestExamplesMatchTheBrickIdOrFolder(t *testing.T) {
 }
 
 func TestCleanupTakesATurnAndTouchesOnlyTheSession(t *testing.T) {
-	inventory := "@@apps\nbt-mqtt-probe\nbt-other-probe\ntest_cam\n" +
-		"@@containers\nbt-mqtt-probe-main-1|exited\nbt-other-probe-main-1|running\ntest_cam-main-1|exited\n" +
+	inventory := "@@apps\nbt-mqtt_probe\nbt-mqtt-2_probe\nbt-other_probe\ntest_cam\n" +
+		"@@containers\nbt-mqtt_probe-main-1|exited\nbt-mqtt-2_probe-main-1|exited\nbt-other_probe-main-1|running\ntest_cam-main-1|exited\n" +
 		"var-lib-arduino-app-cli-examples-bricks-arduino-mqtt-01_basic-main-1|exited\n" +
 		"var-lib-arduino-app-cli-examples-bricks-arduino-mqtt-02_kept-main-1|running\n" +
 		"var-lib-arduino-app-cli-examples-bricks-arduino-llm-01-main-1|exited\n" +
-		"@@networks\nbt-mqtt-probe_default\nbt-other-probe_default\nbridge\nvar-lib-arduino-app-cli-examples-bricks-arduino-mqtt-01_basic_default\n" +
+		"@@networks\nbt-mqtt_probe_default\nbt-mqtt-2_probe_default\nbt-other_probe_default\nbridge\nvar-lib-arduino-app-cli-examples-bricks-arduino-mqtt-01_basic_default\n" +
 		"@@images\nlocalhost:23456/app-bricks/python-apps-base:bt-mqtt\nlocalhost:21111/app-bricks/ei-models-runner:bt-mqtt\n" +
 		"localhost:23456/app-bricks/python-apps-base:bt-other\nghcr.io/arduino/app-bricks/python-apps-base:0.13.1\n" +
 		"@@assets\n0.13.1\nbt-mqtt\nbt-other\n" +
@@ -397,10 +397,10 @@ func TestCleanupTakesATurnAndTouchesOnlyTheSession(t *testing.T) {
 	}
 	joined := strings.Join(commands, "\n")
 	for _, want := range []string{
-		"arduino-app-cli app destroy /home/arduino/ArduinoApps/bt-mqtt-probe",
-		"rm -rf /home/arduino/ArduinoApps/bt-mqtt-probe",
-		"docker rm -f -v bt-mqtt-probe-main-1 var-lib-arduino-app-cli-examples-bricks-arduino-mqtt-01_basic-main-1",
-		"docker network rm bt-mqtt-probe_default var-lib-arduino-app-cli-examples-bricks-arduino-mqtt-01_basic_default",
+		"arduino-app-cli app destroy /home/arduino/ArduinoApps/bt-mqtt_probe",
+		"rm -rf /home/arduino/ArduinoApps/bt-mqtt_probe",
+		"docker rm -f -v bt-mqtt_probe-main-1 var-lib-arduino-app-cli-examples-bricks-arduino-mqtt-01_basic-main-1",
+		"docker network rm bt-mqtt_probe_default var-lib-arduino-app-cli-examples-bricks-arduino-mqtt-01_basic_default",
 		"docker rmi localhost:23456/app-bricks/python-apps-base:bt-mqtt localhost:21111/app-bricks/ei-models-runner:bt-mqtt",
 		"rm -rf /var/lib/arduino-app-cli/assets/bt-mqtt",
 	} {
@@ -408,7 +408,7 @@ func TestCleanupTakesATurnAndTouchesOnlyTheSession(t *testing.T) {
 			t.Errorf("missing step %q in:\n%s", want, joined)
 		}
 	}
-	for _, forbidden := range []string{"bt-other", "test_cam", "02_kept", "arduino-llm", "0.13.1", "bridge", "DOCKER_"} {
+	for _, forbidden := range []string{"bt-other", "bt-mqtt-2", "test_cam", "02_kept", "arduino-llm", "0.13.1", "bridge", "DOCKER_"} {
 		if strings.Contains(joined, forbidden) {
 			t.Errorf("cleanup must not touch %q:\n%s", forbidden, joined)
 		}
@@ -429,7 +429,7 @@ func TestCleanupTakesATurnAndTouchesOnlyTheSession(t *testing.T) {
 
 func TestPreflightParsesSections(t *testing.T) {
 	out := "@@hostname\nventunoq\n@@cli\nArduino App CLI version 0.14.0\ndaemon version: 0.14.0\n@@disk\n/dev/x 100 50 20480 60% /\n" +
-		"@@kernel\n7.2.11-arduino1+\n@@apps\n" + `{"apps":[{"id":"dXNlcjp0ZXN0X2NhbQ","name":"Test camera","status":"stopped"}]}` + "\n@@appdirs\ntest_cam\n" +
+		"@@kernel\n7.2.11-arduino1+\n@@sessions\n" + StateDir + "/bt-qa1.session\n" + StateDir + "/bt-released.session\n@@apps\n" + `{"apps":[{"id":"dXNlcjp0ZXN0X2NhbQ","name":"Test camera","status":"stopped"}]}` + "\n@@appdirs\ntest_cam\n" +
 		"@@containers\nc1|img|Up\n@@images\nlocalhost:24000/app-bricks/python-apps-base:bt-x|1GB\nghcr.io/arduino/app-bricks/python-apps-base:0.13.1|1GB\n" +
 		"@@models\nm1\n@@assets\n0.13.1\n@@video\n/dev/video0\n@@audio\n 0 [UAC2 ]: USB-Audio\n"
 	f := (&fakeRunner{}).on(`@@hostname`, out)
@@ -442,6 +442,9 @@ func TestPreflightParsesSections(t *testing.T) {
 	}
 	if p.Kernel != "7.2.11-arduino1+" {
 		t.Errorf("kernel: %q", p.Kernel)
+	}
+	if !slices.Equal(p.Sessions, []string{"qa1", "released"}) {
+		t.Errorf("the sessions working on the board are named: %v", p.Sessions)
 	}
 	if len(p.Apps) != 1 || p.Apps[0].Folder != "test_cam" {
 		t.Errorf("an app is named by its folder, not its display name: %+v", p.Apps)
