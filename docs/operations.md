@@ -16,7 +16,7 @@ Builds on the developer machine from an `app-bricks-py` checkout, picked in this
 
 By default every container is built and pushed, so nothing a brick's compose files name can be missing on any board, and at the end the build cache and the tags no push used for 3 days are dropped. `--targets` narrows the build, and the push ends the same way. Unchanged layers come from the cache, so a Python-only change rebuilds the wheel layer and little else.
 
-The result lists every image the registry holds under the tag after the push, so a narrowed push also shows what an earlier full push of the tag left. Every image carries the commit it was built from in its `org.opencontainers.image.revision` label, with a `-dirty` suffix for an unclean tree. The tag defaults to the branch name made safe for an image tag; a detached HEAD uses `bt-<worktree folder>`, so parallel worktrees at the same commit never share a tag.
+The result lists every image the registry holds under the tag after the push, so a narrowed push also shows what an earlier full push of the tag left. When the wheel build, the image build or the push to the registry fails, the result names the failed step with its output and the command exits with code 1. Every image carries the commit it was built from in its `org.opencontainers.image.revision` label, with a `-dirty` suffix for an unclean tree. The tag defaults to the branch name made safe for an image tag; a detached HEAD uses `bt-<worktree folder>`, so parallel worktrees at the same commit never share a tag.
 
 ### Building on a board
 

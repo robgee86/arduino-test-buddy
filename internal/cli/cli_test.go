@@ -7,6 +7,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/robgee86/arduino-test-buddy/internal/host"
 )
 
 func TestTheEmergencyCleanupIsRefusedWithoutAPersonAtATerminal(t *testing.T) {
@@ -30,5 +32,17 @@ func TestTheEmergencyCleanupTakesNoSessionScope(t *testing.T) {
 		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "[all "+strings.TrimPrefix(scope[0], "--")+"]") {
 			t.Errorf("--all with %s must be refused: %v", scope[0], err)
 		}
+	}
+}
+
+func TestAPushThatReportsAFailureEndsTheCommandWithAnError(t *testing.T) {
+	if err := failure(&host.PushResult{Tag: "bt-x", Error: "build failed"}); err == nil || !strings.Contains(err.Error(), "build failed") {
+		t.Errorf("a failed build must give the command a failure exit code: %v", err)
+	}
+	if err := failure(&host.PushResult{Tag: "bt-x", Images: []string{"app-bricks/python-apps-base:bt-x"}}); err != nil {
+		t.Errorf("a push that pushed must succeed: %v", err)
+	}
+	if err := failure(&host.Status{}); err != nil {
+		t.Errorf("a result that reports no failure must succeed: %v", err)
 	}
 }
