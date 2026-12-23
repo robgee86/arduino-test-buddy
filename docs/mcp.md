@@ -40,7 +40,7 @@ The skill picks a board from `~/.config/arduino-test-buddy/boards.yaml`: the SSH
 
 ## Tools
 
-Defaults for the board, tag, registry and turn wait can be baked into the registration (`-- arduino-test-buddy --board ventunoq mcp`); the board tools also accept `board`, `tag` and `registry` as optional fields, and `buddy_push` and `buddy_prune` take `tag`. The `buddy_` tools act on the developer machine, the `board_` tools on a board.
+Defaults for the board, tag, session name, registry and turn wait can be baked into the registration (`-- arduino-test-buddy --board ventunoq mcp`); the board tools also accept `board`, `tag`, `session` and `registry` as optional fields, and `buddy_push` and `buddy_prune` take `tag`. The `buddy_` tools act on the developer machine, the `board_` tools on a board.
 
 | Tool | Operation | Notes |
 |---|---|---|

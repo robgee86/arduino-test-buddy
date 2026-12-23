@@ -26,6 +26,7 @@ import (
 type options struct {
 	board    string
 	tag      string
+	session  string
 	registry string
 	format   string
 	wait     time.Duration
@@ -44,6 +45,7 @@ func New() *cobra.Command {
 	pf := root.PersistentFlags()
 	pf.StringVar(&opts.board, "board", os.Getenv("ARDUINO_BOARD"), "SSH alias or user@host of the board to test on (env ARDUINO_BOARD)")
 	pf.StringVar(&opts.tag, "tag", os.Getenv("ARDUINO_BOARD_TAG"), "tag of the session's dev images; empty runs the released stack (env ARDUINO_BOARD_TAG)")
+	pf.StringVar(&opts.session, "session", os.Getenv("ARDUINO_BOARD_SESSION"), "name of the session, which owns its apps on the board; default the tag, or released without one, so parallel sessions that share a tag or run the released stack need a name each (env ARDUINO_BOARD_SESSION)")
 	pf.StringVar(&opts.registry, "registry", "", "registry prefix of the dev images; empty pulls from the host registry through a tunnel, "+board.LoadedRegistry+" for images loaded by hand")
 	pf.StringVar(&opts.format, "format", "text", "output format: text or json")
 	pf.DurationVar(&opts.wait, "wait", board.DefaultWait, "how long run, cleanup and a push that builds on a board queue for their turn on a busy board")
@@ -59,12 +61,15 @@ func (o *options) target() (*board.Board, error) {
 	if o.board == "" {
 		return nil, fmt.Errorf("no board given: pass --board or set ARDUINO_BOARD")
 	}
+	if err := board.ValidSession(o.session); err != nil {
+		return nil, err
+	}
 	h, err := host.New()
 	if err != nil {
 		return nil, err
 	}
 	b := board.New(o.board, board.SSH{Target: o.board}, board.Dev{Registry: o.registry, Tag: o.tag})
-	b.Wait, b.Host = o.wait, h
+	b.Session, b.Wait, b.Host = o.session, o.wait, h
 	return b, nil
 }
 
@@ -357,7 +362,7 @@ func mcpCmd(o *options) *cobra.Command {
 		Short: "Serve the same operations as MCP tools over stdio",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			defaults := mcpserver.Defaults{Board: o.board, Tag: o.tag, Registry: o.registry, Wait: o.wait}
+			defaults := mcpserver.Defaults{Board: o.board, Tag: o.tag, Session: o.session, Registry: o.registry, Wait: o.wait}
 			return mcpserver.Serve(cmd.Context(), defaults)
 		},
 	}

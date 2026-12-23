@@ -8,7 +8,7 @@ The tool keeps state in exactly four places, each with a fixed name, so nothing 
 | Build cache | the `arduino-test-buddy` buildx builder, in the Docker volume `buildx_buildkit_arduino-test-buddy0_state` | uncompressed layers, up to about twice the images | `docker buildx du --builder arduino-test-buddy` | entries no push used for 3 days are dropped after every push and on every `up` and `down`; `prune --cache` empties it, `prune --all` removes the builder |
 | Build cache on each board flagged as builder | the build cache of the board's Docker | uncompressed layers, up to about twice the images | `arduino-test-buddy --board <board> shell 'docker system df'` | entries no push used for 3 days are dropped after every push and on every `up` and `down`, unless the board does not answer; `prune --cache` empties it |
 | Pulled images on a board | the board's Docker: the dev images, named `localhost:<port>/app-bricks/<image>:<tag>`, and the images the apps pulled by themselves; on the builder board, every image of the tag it built, under the same names | what the session's apps used, or the whole tag on the builder board | `preflight --tag <tag>`, `cleanup --dry-run` | `cleanup --tag <tag>`; on the builder board also `prune --tag` and the 3 days rule |
-| Record of pulled images on a board | `/home/arduino/.cache/arduino-test-buddy/bt-<tag>.pulled`, one image per line | a few lines | `cleanup --dry-run` | `cleanup --tag <tag>` removes it after its images |
+| Record of pulled images on a board | `/home/arduino/.cache/arduino-test-buddy/bt-<session>.pulled`, one image per line | a few lines | `cleanup --dry-run` | `cleanup` of the session removes it after its images |
 
 ## The registry
 

@@ -72,14 +72,16 @@ type HostRegistry interface {
 	Digest(ctx context.Context, ref string) (string, error)
 }
 
-// Board is one reachable board plus the images a session runs on.
+// Board is one reachable board plus the session working on it and the images it runs on.
 type Board struct {
-	Name   string
-	Dev    Dev
-	Wait   time.Duration
-	Host   HostRegistry
-	runner Runner
-	mu     sync.Mutex
+	Name string
+	Dev  Dev
+	// Session names the session, which owns its apps and its records on the board. Empty takes the tag, or releasedSession without one, so sessions that share a tag or run the released stack need a name each to work in parallel.
+	Session string
+	Wait    time.Duration
+	Host    HostRegistry
+	runner  Runner
+	mu      sync.Mutex
 }
 
 // New wires a board to its runner.
@@ -131,7 +133,7 @@ func appCLI(dev Dev, args ...string) string {
 	return shell.Join(words...)
 }
 
-// SessionApp is the board name of a local test app, bt-<tag>-<name> or bt-released-<name> without a tag, so sessions sharing a board never collide on or remove each other's apps.
+// SessionApp is the board name of a local test app, bt-<session>-<name>, so sessions sharing a board never collide on or remove each other's apps.
 func (b *Board) SessionApp(name string) string {
 	name = strings.TrimPrefix(name, userPrefix)
 	if IsExample(name) || strings.HasPrefix(name, b.sessionPrefix()) {
@@ -140,22 +142,35 @@ func (b *Board) SessionApp(name string) string {
 	return b.sessionPrefix() + strings.TrimPrefix(name, testPrefix)
 }
 
-// releasedSession names the session of a run on the released stack, so it never sweeps a tagged session's apps.
+// releasedSession names the session of a run on the released stack that gave no name, so it never sweeps a tagged session's apps.
 const releasedSession = "released"
 
-// sessionPrefix starts every app the session owns.
-func (b *Board) sessionPrefix() string {
-	session := releasedSession
-	if b.Dev.Enabled() {
-		session = strings.ReplaceAll(strings.TrimPrefix(b.Dev.Tag, testPrefix), ".", "-")
+var sessionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+// ValidSession refuses a session name that cannot be part of an app folder and of a file name on the board; empty is valid and takes the default.
+func ValidSession(name string) error {
+	if name != "" && !sessionRE.MatchString(name) {
+		return fmt.Errorf("%q is not a session name: want letters, digits, _ and -", name)
 	}
-	return testPrefix + session + "-"
+	return nil
 }
 
-// pulledFile lists the images the session's apps pulled by themselves, one reference per line, for cleanup to remove.
-func (b *Board) pulledFile() string {
-	return StateDir + "/" + strings.TrimSuffix(b.sessionPrefix(), "-") + ".pulled"
+// session is the name of the session on the board: the one given, else the tag, else releasedSession.
+func (b *Board) session() string {
+	switch {
+	case b.Session != "":
+		return strings.TrimPrefix(b.Session, testPrefix)
+	case b.Dev.Enabled():
+		return strings.ReplaceAll(strings.TrimPrefix(b.Dev.Tag, testPrefix), ".", "-")
+	}
+	return releasedSession
 }
+
+// sessionPrefix starts every app the session owns.
+func (b *Board) sessionPrefix() string { return testPrefix + b.session() + "-" }
+
+// pulledFile lists the images the session's apps pulled by themselves, one reference per line, for cleanup to remove.
+func (b *Board) pulledFile() string { return StateDir + "/" + testPrefix + b.session() + ".pulled" }
 
 // isDevImage matches only this session's tag, under its registry prefix or any tunnel port of the host registry.
 func (b *Board) isDevImage(ref string) bool {

@@ -102,7 +102,7 @@ func (b *Board) cleanup(ctx context.Context, req CleanupRequest) (*CleanupReport
 		report.Warnings = append(report.Warnings, "images the session's apps pulled stay, a container outside the session uses them: "+strings.Join(state.PulledImages, ", "))
 	}
 	if !b.Dev.Enabled() {
-		report.Warnings = append(report.Warnings, "no dev tag given: only the bt-released-* apps and the images they pulled were in scope, dev images and assets were not touched")
+		report.Warnings = append(report.Warnings, "no dev tag given: only the "+b.sessionPrefix()+"* apps and the images they pulled were in scope, dev images and assets were not touched")
 	}
 	return report, nil
 }

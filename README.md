@@ -43,7 +43,7 @@ $ arduino-test-buddy down                                        # stop both con
 
 When your machine cannot build the images, for example behind a proxy that inspects TLS, flag a board with `builder: true` in `~/.config/arduino-test-buddy/boards.yaml`: `push` then builds on that board. `push --builder <board>` or `push --builder local` chooses the place for one push, see [docs/operations.md](docs/operations.md#building-on-a-board).
 
-`--board` and `--tag` can come from `ARDUINO_BOARD` and `ARDUINO_BOARD_TAG`; `--format json` prints the full result. A test app is a normal app folder whose `main.py` prints `BOARD-TEST PASS|FAIL: <check>` lines and ends with `BOARD-TEST SUMMARY: <passed>/<total>`; `run` returns as soon as that line appears.
+`--board`, `--tag` and `--session` can come from `ARDUINO_BOARD`, `ARDUINO_BOARD_TAG` and `ARDUINO_BOARD_SESSION`; `--format json` prints the full result. A test app is a normal app folder whose `main.py` prints `BOARD-TEST PASS|FAIL: <check>` lines and ends with `BOARD-TEST SUMMARY: <passed>/<total>`; `run` returns as soon as that line appears.
 
 ## How a session flows
 

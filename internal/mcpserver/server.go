@@ -22,6 +22,7 @@ import (
 type Defaults struct {
 	Board    string
 	Tag      string
+	Session  string
 	Registry string
 	Wait     time.Duration
 }
@@ -30,16 +31,20 @@ type Defaults struct {
 type Target struct {
 	Board    string `json:"board,omitempty" jsonschema:"SSH alias or user@host of the board; defaults to the server's --board"`
 	Tag      string `json:"tag,omitempty" jsonschema:"tag of the session's dev images; empty runs the released stack"`
+	Session  string `json:"session,omitempty" jsonschema:"name of the session, which owns its apps on the board; default the tag, or released without one. Sessions that share a tag or run the released stack at the same time need a name each, and the same one in every call"`
 	Registry string `json:"registry,omitempty" jsonschema:"registry prefix of the dev images; default the host registry through a tunnel, dev.local/ for images loaded by hand"`
 }
 
 func (d Defaults) board(t Target) (*board.Board, error) {
-	name, tag, registry := t.Board, t.Tag, t.Registry
+	name, tag, session, registry := t.Board, t.Tag, t.Session, t.Registry
 	if name == "" {
 		name = d.Board
 	}
 	if tag == "" {
 		tag = d.Tag
+	}
+	if session == "" {
+		session = d.Session
 	}
 	if registry == "" {
 		registry = d.Registry
@@ -47,12 +52,15 @@ func (d Defaults) board(t Target) (*board.Board, error) {
 	if name == "" {
 		return nil, fmt.Errorf("no board given: pass board or start the server with --board")
 	}
+	if err := board.ValidSession(session); err != nil {
+		return nil, err
+	}
 	h, err := host.New()
 	if err != nil {
 		return nil, err
 	}
 	b := board.New(name, board.SSH{Target: name}, board.Dev{Registry: registry, Tag: tag})
-	b.Host = h
+	b.Session, b.Host = session, h
 	if d.Wait > 0 {
 		b.Wait = d.Wait
 	}
